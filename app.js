@@ -56,7 +56,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [],
+  cats: [], lanc: [], recs: [], contas: [],
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -130,12 +130,13 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs] = await Promise.all([
+    const [cats, lanc, recs, contas] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
+      buscarTudo('contas', 'nome'),
     ]);
-    Object.assign(S, { cats, lanc, recs });
+    Object.assign(S, { cats, lanc, recs, contas });
     render();
   } catch (e) {
     console.error(e);
@@ -180,6 +181,27 @@ function resumo(mes, regime = S.regime) {
   r.margem = r.liquida > 0 ? r.resultado / r.liquida : NaN;
   return r;
 }
+// Saldo da conta = saldo conferido + tudo que foi pago/recebido depois da conferência
+const diaLocal = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function saldoConta(c) {
+  const dia = diaLocal(c.saldo_em), marco = new Date(c.saldo_em);
+  let s = Number(c.saldo_inicial);
+  for (const l of S.lanc) {
+    if (!l.pagamento) continue;
+    if (l.conta_id ? l.conta_id !== c.id : !c.padrao) continue;
+    const depois = l.pagamento > dia || (l.pagamento === dia && l.updated_at && new Date(l.updated_at) > marco);
+    if (depois) s += (l.tipo === 'receita' ? 1 : -1) * Number(l.valor);
+  }
+  return s;
+}
+const saldoTotal = () => S.contas.filter((c) => c.ativo).reduce((t, c) => t + saldoConta(c), 0);
+function saldoPrevisto(ate) {
+  let s = saldoTotal();
+  for (const l of S.lanc) if (!l.pagamento && l.vencimento <= ate) s += (l.tipo === 'receita' ? 1 : -1) * Number(l.valor);
+  return s;
+}
+const fimMes = (m) => somaDias(inicioMes(somaMes(m, 1)), -1);
+
 function statusDe(l) {
   const hoje = hojeStr();
   if (l.pagamento) return { cls: 'ok', txt: `${l.tipo === 'receita' ? 'Recebido' : 'Pago'} ${dataBR(l.pagamento)}`, ic: '✓' };
@@ -252,8 +274,21 @@ function viewGeral(el) {
   const cats = Object.entries(r.porCat).map(([id, v]) => ({ nome: cb[id]?.nome || 'Sem categoria', v })).sort((a, b) => b.v - a.v);
   const maxCat = cats[0]?.v || 1;
 
-  el.innerHTML = `
-    <div class="grid kpis">
+  const mesHoje = mesDe(hoje);
+  const f1 = fimMes(mesHoje), f2 = fimMes(somaMes(mesHoje, 1));
+  const caixaHtml = S.contas.length ? `
+    <div class="card caixa">
+      <div class="card-head"><div><h2>Caixa</h2><p class="muted">${S.contas.filter((c) => c.ativo).map((c) => `${esc(c.nome)}: <b class="num">${R(saldoConta(c))}</b> · conferido em ${dataBRc(diaLocal(c.saldo_em))}`).join(' · ')}</p></div>
+        <button type="button" class="btn btn-sm" id="ajustar-saldo">Ajustar saldo</button></div>
+      <div class="caixa-grid">
+        <div><span>Saldo hoje</span><b class="num">${R(saldoTotal())}</b></div>
+        <div><span>Previsto em ${dataBR(f1)}</span><b class="num ${saldoPrevisto(f1) < 0 ? 'neg' : ''}">${R(saldoPrevisto(f1))}</b><small>depois das contas em aberto até o fim do mês</small></div>
+        <div><span>Previsto em ${dataBR(f2)}</span><b class="num ${saldoPrevisto(f2) < 0 ? 'neg' : ''}">${R(saldoPrevisto(f2))}</b><small>sem contar receitas ainda não lançadas</small></div>
+      </div>
+    </div>` : '';
+
+  el.innerHTML = `${caixaHtml}
+    <div class="grid kpis${S.contas.length ? ' mt' : ''}">
       <div class="card kpi"><div class="rotulo">Receita líquida</div><div class="valor">${R(r.liquida)}</div>
         <div class="det">${delta(r.liquida, ant.liquida, true)}</div>
         ${r.deducoes ? `<div class="det">Bruta ${R(r.bruta)} · reembolsos −${R(r.deducoes)}</div>` : ''}</div>
@@ -295,6 +330,7 @@ function viewGeral(el) {
     </div>`;
 
   el.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { S.pagarAba = b.dataset.aba || 'despesa'; irPara('pagar'); });
+  const aj = el.querySelector('#ajustar-saldo'); if (aj) aj.onclick = modalSaldo;
   el.querySelector('#tog-tab').onclick = () => { S.mostrarTabela = !S.mostrarTabela; render(); };
 
   const meses = Array.from({ length: 12 }, (_, i) => somaMes(S.mes, i - 11));
@@ -857,6 +893,34 @@ function modalRec(r) {
       fechar(); toast('Recorrente salva');
       S.recs = await buscarTudo('recorrencias', 'descricao');
       await recarregarLanc();
+    };
+  });
+}
+
+function modalSaldo() {
+  const contas = S.contas.filter((c) => c.ativo);
+  const corpo = `<form novalidate>
+    <p class="muted" style="margin:0">Informe o saldo que aparece agora no app do banco. A partir deste momento, cada pagamento ou recebimento marcado no sistema atualiza o saldo sozinho.</p>
+    <div class="campos">${contas.map((c) => `
+      <label class="campo full">${esc(c.nome)} (R$)<input name="c_${c.id}" inputmode="decimal" value="${valorInput(saldoConta(c))}"></label>`).join('')}
+    </div>
+    <p class="erro" id="m-erro"></p>
+    <div class="acoes"><div><button type="button" class="btn" data-cancelar>Cancelar</button><button type="submit" class="btn btn-primary">Salvar saldo</button></div></div>
+  </form>`;
+  abrirModal('Ajustar saldo do caixa', corpo, (m, fechar) => {
+    const f = m.querySelector('form');
+    m.querySelector('[data-cancelar]').onclick = fechar;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const agora = new Date().toISOString();
+      for (const c of contas) {
+        const v = paraNumero(f[`c_${c.id}`].value);
+        if (!isFinite(v)) { m.querySelector('#m-erro').textContent = `Valor inválido em ${c.nome}.`; return; }
+        const { error } = await sb.from('contas').update({ saldo_inicial: v, saldo_em: agora }).eq('id', c.id);
+        if (error) { m.querySelector('#m-erro').textContent = `Erro: ${error.message}`; return; }
+        Object.assign(c, { saldo_inicial: v, saldo_em: agora });
+      }
+      fechar(); toast('Saldo atualizado'); render();
     };
   });
 }
