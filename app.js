@@ -635,6 +635,30 @@ const opcoesCat = (tipo, sel) => S.cats.filter((c) => c.tipo === tipo && (c.ativ
 const FORMAS = ['', 'Pix', 'Cartão de crédito', 'Boleto', 'Débito automático', 'Transferência', 'Dinheiro'];
 const opcoesForma = (sel) => FORMAS.map((f) => `<option value="${f}"${f === (sel || '') ? ' selected' : ''}>${f || '—'}</option>`).join('');
 
+// Pergunta se a ação vale só para este lançamento, para os próximos ou para todos da recorrência
+function perguntarEscopo(acao) {
+  return new Promise((resolve) => {
+    const box = document.createElement('div');
+    box.className = 'modal-fundo escopo-fundo';
+    box.innerHTML = `<div class="modal escopo" role="dialog" aria-modal="true">
+      <header><h2>${acao} lançamento recorrente</h2></header>
+      <div class="escopo-corpo">
+        <p class="muted">Este lançamento faz parte de uma conta recorrente. A alteração vale para:</p>
+        <button type="button" class="btn escopo-op" data-e="este"><b>Apenas este</b><small>Só este mês</small></button>
+        <button type="button" class="btn escopo-op" data-e="futuros"><b>Este e os próximos</b><small>Este mês em diante, inclusive os que ainda serão criados</small></button>
+        <button type="button" class="btn escopo-op" data-e="todos"><b>Todos os lançamentos</b><small>Inclusive os meses anteriores</small></button>
+        <button type="button" class="btn" data-e="">Cancelar</button>
+      </div></div>`;
+    document.body.appendChild(box);
+    const fim = (v) => { box.remove(); document.removeEventListener('keydown', k, true); resolve(v); };
+    const k = (e) => { if (e.key === 'Escape') { e.stopPropagation(); fim(null); } };
+    document.addEventListener('keydown', k, true);
+    box.querySelectorAll('[data-e]').forEach((b) => b.onclick = () => fim(b.dataset.e || null));
+    box.onmousedown = (e) => { if (e.target === box) fim(null); };
+    box.querySelector('.escopo-op').focus();
+  });
+}
+
 function modalLanc(l, tipoNovo = 'despesa') {
   const novo = !l;
   const d = l || { tipo: tipoNovo, descricao: '', valor: null, categoria_id: '', vencimento: hojeStr(), competencia: inicioMes(mesDe(hojeStr())), pagamento: null, forma: '', observacao: '' };
@@ -677,11 +701,32 @@ function modalLanc(l, tipoNovo = 'despesa') {
 
     const apagar = m.querySelector('#m-apagar');
     if (apagar) apagar.onclick = async () => {
-      if (apagar.dataset.conf !== '1') { apagar.dataset.conf = '1'; apagar.textContent = 'Confirmar exclusão'; return; }
-      const { error } = await sb.from('lancamentos').delete().eq('id', l.id);
-      if (error) return toast(`Erro: ${error.message}`, true);
-      S.lanc = S.lanc.filter((x) => x.id !== l.id);
-      fechar(); toast('Lançamento excluído'); render();
+      let escopo = 'este';
+      if (l.recorrencia_id) {
+        escopo = await perguntarEscopo('Excluir');
+        if (!escopo) return;
+      } else if (apagar.dataset.conf !== '1') { apagar.dataset.conf = '1'; apagar.textContent = 'Confirmar exclusão'; return; }
+      try {
+        if (escopo === 'este') {
+          const { error } = await sb.from('lancamentos').delete().eq('id', l.id); if (error) throw error;
+        } else {
+          let q = sb.from('lancamentos').delete().eq('recorrencia_id', l.recorrencia_id);
+          if (escopo === 'futuros') q = q.gte('competencia', l.competencia);
+          const { error } = await q; if (error) throw error;
+          if (escopo === 'todos') {
+            const { error: e2 } = await sb.from('recorrencias').delete().eq('id', l.recorrencia_id); if (e2) throw e2;
+          } else {
+            const rec = S.recs.find((r) => r.id === l.recorrencia_id);
+            const fim = inicioMes(somaMes(mesDe(l.competencia), -1));
+            const upd = rec && fim < rec.inicio ? { ativo: false } : { fim };
+            const { error: e2 } = await sb.from('recorrencias').update(upd).eq('id', l.recorrencia_id); if (e2) throw e2;
+          }
+        }
+      } catch (er) { return toast(`Erro: ${er.message}`, true); }
+      fechar();
+      toast(escopo === 'este' ? 'Lançamento excluído' : escopo === 'futuros' ? 'Excluído este e os próximos; a recorrente foi encerrada' : 'Recorrente e todos os lançamentos excluídos');
+      S.recs = await buscarTudo('recorrencias', 'descricao');
+      await recarregarLanc();
     };
 
     f.onsubmit = async (e) => {
@@ -692,6 +737,12 @@ function modalLanc(l, tipoNovo = 'despesa') {
       if (!(valor >= 0) || f.valor.value.trim() === '') return (erro.textContent = 'Valor inválido.');
       if (!f.categoria_id.value) return (erro.textContent = 'Escolha uma categoria.');
       if (!f.vencimento.value) return (erro.textContent = 'Informe o vencimento.');
+      let escopo = 'este';
+      if (!novo && l.recorrencia_id) {
+        escopo = await perguntarEscopo('Editar');
+        if (!escopo) return;
+      }
+      const compOriginal = l?.competencia;
       const btn = f.querySelector('[type=submit]'); btn.disabled = true;
       const reg = {
         tipo, descricao: f.descricao.value.trim(), valor, categoria_id: f.categoria_id.value,
@@ -723,6 +774,17 @@ function modalLanc(l, tipoNovo = 'despesa') {
           const { data, error } = await sb.from('lancamentos').update(reg).eq('id', l.id).select().single();
           if (error) throw error;
           Object.assign(l, data);
+          if (escopo !== 'este') {
+            // Campos que valem para a série; datas e pagamento continuam de cada mês
+            const comum = { tipo, descricao: reg.descricao, valor: reg.valor, categoria_id: reg.categoria_id, forma: reg.forma };
+            let q = sb.from('lancamentos').update(comum).eq('recorrencia_id', l.recorrencia_id).neq('id', l.id);
+            if (escopo === 'futuros') q = q.gte('competencia', compOriginal);
+            const { error: e1 } = await q; if (e1) throw e1;
+            const { error: e2 } = await sb.from('recorrencias').update(comum).eq('id', l.recorrencia_id); if (e2) throw e2;
+            fechar(); toast(escopo === 'futuros' ? 'Salvo neste e nos próximos' : 'Salvo em todos os lançamentos');
+            S.recs = await buscarTudo('recorrencias', 'descricao');
+            await recarregarLanc(); return;
+          }
         }
         fechar(); toast('Salvo'); render();
       } catch (er) {

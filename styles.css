@@ -248,6 +248,13 @@ tfoot td { font-weight: 600; border-bottom: 0; }
 .seg.full { display: flex; }
 .seg.full button { flex: 1; }
 
+.escopo-fundo { z-index: 55; }
+.modal.escopo { max-width: 420px; }
+.escopo-corpo { padding: 12px 22px 22px; display: grid; gap: 8px; }
+.escopo-corpo p { margin: 0 0 6px; font-size: 13px; }
+.escopo-op { text-align: left; display: grid; gap: 2px; padding: 12px 14px; }
+.escopo-op small { font-weight: 400; color: var(--ink-2); font-size: 12px; }
+.escopo-op:hover, .escopo-op:focus { border-color: var(--accent); outline: none; }
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); opacity: 0;
   background: #191919; color: #fff; padding: 10px 16px; border-radius: 10px; font-weight: 500; z-index: 70;
