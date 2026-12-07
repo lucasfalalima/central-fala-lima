@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0f1115">
+  <title>Central Fala Lima</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231b64be'/%3E%3Cpath d='M9 21V11h8M9 16h6M19 11v10h5' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- LOGIN -->
+  <section id="login" class="login hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="brand brand-lg"><span class="logo">FL</span><div><strong>Central Fala Lima</strong><small>Gestão da empresa</small></div></div>
+      <label>E-mail<input type="email" name="email" required autocomplete="username"></label>
+      <label>Senha<input type="password" name="password" required autocomplete="current-password"></label>
+      <button class="btn btn-primary btn-block" type="submit">Entrar</button>
+      <p id="login-erro" class="erro" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- APP -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo">FL</span><div><strong>Central</strong><small>Fala Lima</small></div></div>
+      <nav id="nav"></nav>
+      <button id="sair" class="nav-item nav-sair" type="button">Sair</button>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="titulo">Visão geral</h1>
+          <p id="subtitulo" class="muted"></p>
+        </div>
+        <div class="top-actions">
+          <div id="mes-nav" class="mes-nav">
+            <button type="button" class="icon-btn" data-mes="-1" aria-label="Mês anterior">‹</button>
+            <span id="mes-label"></span>
+            <button type="button" class="icon-btn" data-mes="1" aria-label="Próximo mês">›</button>
+          </div>
+          <div id="regime" class="seg" role="group" aria-label="Regime">
+            <button type="button" data-regime="competencia">Competência</button>
+            <button type="button" data-regime="caixa">Caixa</button>
+          </div>
+          <button id="novo" class="btn btn-primary" type="button">+ Lançar</button>
+        </div>
+      </header>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="tip" class="tip" role="tooltip"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

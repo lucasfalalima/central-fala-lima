@@ -1,0 +1,871 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true },
+});
+
+/* =========================================================
+   Utilidades de data (tudo em strings 'AAAA-MM-DD', fuso local)
+   ========================================================= */
+const pad = (n) => String(n).padStart(2, '0');
+const hojeStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const mesDe = (s) => s.slice(0, 7);                         // 'AAAA-MM'
+const inicioMes = (m) => `${m}-01`;
+const somaMes = (m, n) => {
+  const [a, mm] = m.split('-').map(Number);
+  const d = new Date(a, mm - 1 + n, 1);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+};
+const somaDias = (s, n) => {
+  const [a, m, d] = s.split('-').map(Number);
+  const x = new Date(a, m - 1, d + n);
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+};
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+const MESES_C = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const nomeMes = (m) => { const [a, mm] = m.split('-').map(Number); return `${MESES[mm - 1]} ${a}`; };
+const nomeMesC = (m) => { const [a, mm] = m.split('-').map(Number); return `${MESES_C[mm - 1]}/${String(a).slice(2)}`; };
+const dataBR = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}` : '—');
+const dataBRc = (s) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '—');
+
+/* ---------- Números ---------- */
+const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const R = (v) => brl.format(v || 0);
+const Rk = (v) => {
+  const a = Math.abs(v);
+  if (a >= 1e6) return `R$ ${(v / 1e6).toFixed(1).replace('.', ',')} mi`;
+  if (a >= 1e3) return `R$ ${(v / 1e3).toFixed(a >= 1e4 ? 0 : 1).replace('.', ',')} mil`;
+  return `R$ ${Math.round(v)}`;
+};
+const pct = (v) => (isFinite(v) ? `${(v * 100).toFixed(1).replace('.', ',')}%` : '—');
+const paraNumero = (txt) => {
+  let s = String(txt || '').trim().replace(/[R$\s]/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const n = Number(s);
+  return isFinite(n) ? Math.round(n * 100) / 100 : NaN;
+};
+const valorInput = (v) => (v == null ? '' : Number(v).toFixed(2).replace('.', ','));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* =========================================================
+   Estado
+   ========================================================= */
+const S = {
+  user: null,
+  cats: [], lanc: [], recs: [],
+  view: 'geral',
+  mes: mesDe(hojeStr()),
+  regime: localStorage.getItem('regime') || 'competencia',
+  filtro: { tipo: 'todos', status: 'todos', cat: '', q: '' },
+  pagarAba: 'despesa',
+  mostrarTabela: false,
+};
+const catById = () => Object.fromEntries(S.cats.map((c) => [c.id, c]));
+
+/* =========================================================
+   Ícones
+   ========================================================= */
+const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const ICON = {
+  geral: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
+  lanc: ic('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+  pagar: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+  rec: ic('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
+  proj: ic('<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>'),
+  cats: ic('<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>'),
+  funil: ic('<path d="M3 4h18l-7 9v6l-4 2v-8z"/>'),
+};
+const VIEWS = [
+  { id: 'geral', nome: 'Visão geral', icon: 'geral' },
+  { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
+  { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
+  { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
+  { id: 'proj', nome: 'Projeção', icon: 'proj' },
+  { id: 'cats', nome: 'Categorias', icon: 'cats' },
+  { id: 'funil', nome: 'Funil', icon: 'funil', tag: 'em breve' },
+];
+
+/* =========================================================
+   Toast e tooltip
+   ========================================================= */
+let toastT;
+function toast(msg, erro = false) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = `toast on${erro ? ' erro' : ''}`;
+  clearTimeout(toastT);
+  toastT = setTimeout(() => (t.className = 'toast'), erro ? 5000 : 2600);
+}
+const tip = document.getElementById('tip');
+function mostrarTip(html, ev) {
+  tip.innerHTML = html;
+  tip.classList.add('on');
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY - h - 10;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y < 8) y = ev.clientY + 16;
+  tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+}
+const esconderTip = () => tip.classList.remove('on');
+
+/* =========================================================
+   Dados
+   ========================================================= */
+async function buscarTudo(tabela, ordem) {
+  const out = [];
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await sb.from(tabela).select('*').order(ordem).range(i, i + 999);
+    if (error) throw error;
+    out.push(...data);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+async function carregar() {
+  document.getElementById('view').innerHTML = '<div class="carregando">Carregando…</div>';
+  try {
+    await sb.rpc('semear_categorias');
+    await sb.rpc('gerar_recorrencias');
+    const [cats, lanc, recs] = await Promise.all([
+      buscarTudo('categorias', 'ordem'),
+      buscarTudo('lancamentos', 'vencimento'),
+      buscarTudo('recorrencias', 'descricao'),
+    ]);
+    Object.assign(S, { cats, lanc, recs });
+    render();
+  } catch (e) {
+    console.error(e);
+    document.getElementById('view').innerHTML = `<div class="card vazio">Não foi possível carregar os dados.<br><small>${esc(e.message || e)}</small></div>`;
+  }
+}
+async function recarregarLanc() {
+  S.lanc = await buscarTudo('lancamentos', 'vencimento');
+  render();
+}
+
+/* =========================================================
+   Cálculos
+   ========================================================= */
+// Em qual mês o lançamento conta, conforme o regime
+function mesNoRegime(l, regime = S.regime) {
+  if (regime === 'caixa') return l.pagamento ? mesDe(l.pagamento) : null;
+  return mesDe(l.competencia);
+}
+function resumo(mes, regime = S.regime) {
+  const cb = catById();
+  const r = { bruta: 0, deducoes: 0, despesas: 0, fixas: 0, variaveis: 0, porCat: {}, porCatRec: {} };
+  for (const l of S.lanc) {
+    if (mesNoRegime(l, regime) !== mes) continue;
+    const v = Number(l.valor);
+    const c = cb[l.categoria_id];
+    if (l.tipo === 'receita') {
+      r.bruta += v;
+      r.porCatRec[l.categoria_id] = (r.porCatRec[l.categoria_id] || 0) + v;
+    } else if (c?.deducao) {
+      r.deducoes += v;
+    } else {
+      r.despesas += v;
+      if (c?.natureza === 'fixa' || l.recorrencia_id) r.fixas += v; else r.variaveis += v;
+      r.porCat[l.categoria_id] = (r.porCat[l.categoria_id] || 0) + v;
+    }
+  }
+  r.liquida = r.bruta - r.deducoes;
+  r.resultado = r.liquida - r.despesas;
+  r.margem = r.liquida > 0 ? r.resultado / r.liquida : NaN;
+  return r;
+}
+function statusDe(l) {
+  const hoje = hojeStr();
+  if (l.pagamento) return { cls: 'ok', txt: `${l.tipo === 'receita' ? 'Recebido' : 'Pago'} ${dataBR(l.pagamento)}`, ic: '✓' };
+  if (l.vencimento < hoje) return { cls: 'bad', txt: 'Vencido', ic: '!' };
+  if (l.vencimento === hoje) return { cls: 'warn', txt: 'Vence hoje', ic: '•' };
+  return { cls: 'neutro', txt: l.tipo === 'receita' ? 'A receber' : 'A pagar', ic: '○' };
+}
+function pendentes(tipo) {
+  return S.lanc.filter((l) => !l.pagamento && l.tipo === tipo).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+}
+
+/* =========================================================
+   Render geral
+   ========================================================= */
+function renderNav() {
+  const vencidas = pendentes('despesa').filter((l) => l.vencimento < hojeStr()).length;
+  document.getElementById('nav').innerHTML = VIEWS.map((v) => `
+    <button type="button" class="nav-item${S.view === v.id ? ' ativo' : ''}" data-view="${v.id}">
+      ${ICON[v.icon]}<span>${v.nome}</span>
+      ${v.tag ? `<span class="tag">${v.tag}</span>` : ''}
+      ${v.id === 'pagar' && vencidas ? `<span class="badge" title="Contas vencidas">${vencidas}</span>` : ''}
+    </button>`).join('');
+}
+function render() {
+  esconderTip();
+  renderNav();
+  const v = VIEWS.find((x) => x.id === S.view);
+  document.getElementById('titulo').textContent = v.nome;
+  document.getElementById('mes-label').textContent = nomeMes(S.mes);
+  document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
+  const usaMes = ['geral', 'lanc'].includes(S.view);
+  const usaRegime = S.view === 'geral';
+  document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
+  document.getElementById('regime').classList.toggle('hidden', !usaRegime);
+  const sub = {
+    geral: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
+    lanc: 'Lançamentos com vencimento no mês.',
+    pagar: 'Tudo que está em aberto, por data de vencimento.',
+    rec: 'Contas fixas lançadas automaticamente todo mês.',
+    proj: 'Estimativa de custos para os próximos 6 meses.',
+    cats: 'Organize despesas e receitas.',
+    funil: 'Métricas do funil e das campanhas.',
+  };
+  document.getElementById('subtitulo').textContent = sub[S.view];
+  const el = document.getElementById('view');
+  ({ geral: viewGeral, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats, funil: viewFunil })[S.view](el);
+}
+
+/* =========================================================
+   VISÃO GERAL
+   ========================================================= */
+function viewGeral(el) {
+  const r = resumo(S.mes);
+  const ant = resumo(somaMes(S.mes, -1));
+  const cb = catById();
+  const delta = (a, b, maiorEhBom) => {
+    if (!b) return '<span class="muted">sem base no mês anterior</span>';
+    const d = (a - b) / Math.abs(b);
+    const bom = maiorEhBom ? d >= 0 : d <= 0;
+    return `<span class="delta ${bom ? 'bom' : 'ruim'}">${d >= 0 ? '▲' : '▼'} ${pct(Math.abs(d))}</span> <span class="muted">vs. mês anterior</span>`;
+  };
+
+  const hoje = hojeStr();
+  const pend = pendentes('despesa');
+  const venc = pend.filter((l) => l.vencimento < hoje);
+  const sem = pend.filter((l) => l.vencimento >= hoje && l.vencimento <= somaDias(hoje, 7));
+  const rec = pendentes('receita').filter((l) => l.vencimento <= somaDias(hoje, 7));
+  const soma = (a) => a.reduce((s, l) => s + Number(l.valor), 0);
+
+  const cats = Object.entries(r.porCat).map(([id, v]) => ({ nome: cb[id]?.nome || 'Sem categoria', v })).sort((a, b) => b.v - a.v);
+  const maxCat = cats[0]?.v || 1;
+
+  el.innerHTML = `
+    <div class="grid kpis">
+      <div class="card kpi"><div class="rotulo">Receita líquida</div><div class="valor">${R(r.liquida)}</div>
+        <div class="det">${delta(r.liquida, ant.liquida, true)}</div>
+        ${r.deducoes ? `<div class="det">Bruta ${R(r.bruta)} · reembolsos −${R(r.deducoes)}</div>` : ''}</div>
+      <div class="card kpi"><div class="rotulo">Despesas</div><div class="valor">${R(r.despesas)}</div>
+        <div class="det">${delta(r.despesas, ant.despesas, false)}</div>
+        <div class="det">Fixas ${R(r.fixas)} · variáveis ${R(r.variaveis)}</div></div>
+      <div class="card kpi"><div class="rotulo">Resultado</div><div class="valor">${r.resultado < 0 ? '−' : ''}${R(Math.abs(r.resultado))}</div>
+        <div class="det">${delta(r.resultado, ant.resultado, true)}</div></div>
+      <div class="card kpi"><div class="rotulo">Margem</div><div class="valor">${pct(r.margem)}</div>
+        <div class="det">Resultado ÷ receita líquida</div>
+        <div class="det">Mês anterior: ${pct(ant.margem)}</div></div>
+    </div>
+
+    <div class="card mt">
+      <div class="card-head"><div><h2>Contas em aberto</h2><p class="muted">Situação de hoje, independente do mês selecionado</p></div></div>
+      <div class="alertas">
+        <button type="button" class="alerta ${venc.length ? 'bad' : ''}" data-ir="pagar"><span>${venc.length ? '! ' : ''}Vencidas</span><b>${R(soma(venc))}</b><small>${venc.length} conta(s)</small></button>
+        <button type="button" class="alerta ${sem.length ? 'warn' : ''}" data-ir="pagar"><span>A pagar em 7 dias</span><b>${R(soma(sem))}</b><small>${sem.length} conta(s)</small></button>
+        <button type="button" class="alerta" data-ir="pagar" data-aba="receita"><span>A receber em 7 dias</span><b>${R(soma(rec))}</b><small>${rec.length} lançamento(s)</small></button>
+      </div>
+    </div>
+
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Últimos 12 meses</h2><p class="muted">Receita líquida e despesas · ${S.regime === 'caixa' ? 'caixa' : 'competência'}</p></div>
+          <div class="legend"><span><i style="background:var(--receita)"></i>Receita líquida</span><span><i style="background:var(--despesa)"></i>Despesas</span>
+          <button type="button" class="btn btn-sm" id="tog-tab">${S.mostrarTabela ? 'Ver gráfico' : 'Ver tabela'}</button></div>
+        </div>
+        <div id="graf-12"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Despesas por categoria</h2><p class="muted">Peso de cada categoria no custo do mês</p></div></div>
+        ${cats.length ? `<div class="barras">${cats.map((c) => `
+          <div class="barra-linha"><span class="nome">${esc(c.nome)}</span><span class="vals num"><b>${pct(c.v / r.despesas)}</b>${R(c.v)}</span>
+          <div class="trilho"><span style="width:${(c.v / maxCat) * 100}%"></span></div></div>`).join('')}</div>`
+          : '<div class="vazio">Nenhuma despesa neste mês.</div>'}
+      </div>
+    </div>`;
+
+  el.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { S.pagarAba = b.dataset.aba || 'despesa'; irPara('pagar'); });
+  el.querySelector('#tog-tab').onclick = () => { S.mostrarTabela = !S.mostrarTabela; render(); };
+
+  const meses = Array.from({ length: 12 }, (_, i) => somaMes(S.mes, i - 11));
+  const serie = meses.map((m) => { const x = resumo(m); return { m, rec: x.liquida, desp: x.despesas, res: x.resultado }; });
+  const alvo = el.querySelector('#graf-12');
+  if (S.mostrarTabela) {
+    alvo.innerHTML = `<div class="tabela-wrap"><table class="num"><thead><tr><th>Mês</th><th class="r">Receita líq.</th><th class="r">Despesas</th><th class="r">Resultado</th></tr></thead>
+      <tbody>${serie.map((s) => `<tr><td>${nomeMesC(s.m)}</td><td class="r">${R(s.rec)}</td><td class="r">${R(s.desp)}</td><td class="r">${R(s.res)}</td></tr>`).join('')}</tbody></table></div>`;
+  } else {
+    graficoBarras(alvo, serie);
+  }
+}
+
+function graficoBarras(alvo, serie) {
+  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 220 : 260, ml = 56, mr = 8, mt = 10, mb = 28;
+  const pulaRotulo = W < 500;
+  const iw = W - ml - mr, ih = H - mt - mb;
+  const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]));
+  const passo = escalaPasso(max);
+  const topo = Math.ceil(max / passo) * passo;
+  const y = (v) => mt + ih - (v / topo) * ih;
+  const bw = iw / serie.length;
+  const barra = Math.min(16, (bw - 10) / 2);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Receita líquida e despesas nos últimos 12 meses">`;
+  for (let v = 0; v <= topo; v += passo) {
+    s += `<line class="grid-line" x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}"/>`;
+    s += `<text x="${ml - 8}" y="${y(v) + 4}" text-anchor="end" class="num">${Rk(v)}</text>`;
+  }
+  const rr = (x, top, w, h) => {
+    if (h <= 0) return '';
+    const r = Math.min(4, w / 2, h);
+    const b = top + h;
+    return `M${x},${b}V${top + r}Q${x},${top} ${x + r},${top}H${x + w - r}Q${x + w},${top} ${x + w},${top + r}V${b}Z`;
+  };
+  serie.forEach((d, i) => {
+    const cx = ml + bw * i + bw / 2;
+    const x1 = cx - barra - 1, x2 = cx + 1;
+    s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
+    s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
+    if (!pulaRotulo || i % 2 === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${nomeMesC(d.m)}</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
+  });
+  s += `<line class="base" x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}"/></svg>`;
+  alvo.className = 'chart';
+  alvo.innerHTML = s;
+  alvo.querySelectorAll('.hit').forEach((h) => {
+    const d = serie[+h.dataset.i];
+    const html = `<div class="t">${nomeMes(d.m)}</div>
+      <div class="r"><span><i style="background:var(--receita)"></i>Receita líquida</span><b class="num">${R(d.rec)}</b></div>
+      <div class="r"><span><i style="background:var(--despesa)"></i>Despesas</span><b class="num">${R(d.desp)}</b></div>
+      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Resultado</span><b class="num">${R(d.res)}</b></div>`;
+    h.onmousemove = (ev) => mostrarTip(html, ev);
+    h.onmouseleave = esconderTip;
+    h.onclick = () => { S.mes = d.m; render(); };
+  });
+}
+function escalaPasso(max) {
+  const bruto = max / 4;
+  const mag = 10 ** Math.floor(Math.log10(bruto));
+  const n = bruto / mag;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+}
+
+/* =========================================================
+   LANÇAMENTOS
+   ========================================================= */
+function viewLanc(el) {
+  const cb = catById();
+  const f = S.filtro;
+  const q = f.q.trim().toLowerCase();
+  const lista = S.lanc
+    .filter((l) => mesDe(l.vencimento) === S.mes)
+    .filter((l) => f.tipo === 'todos' || l.tipo === f.tipo)
+    .filter((l) => f.status === 'todos' || (f.status === 'pago' ? !!l.pagamento : !l.pagamento))
+    .filter((l) => !f.cat || l.categoria_id === f.cat)
+    .filter((l) => !q || `${l.descricao} ${l.observacao || ''} ${cb[l.categoria_id]?.nome || ''}`.toLowerCase().includes(q))
+    .sort((a, b) => a.vencimento.localeCompare(b.vencimento) || a.descricao.localeCompare(b.descricao));
+  const tot = lista.reduce((a, l) => { a[l.tipo] += Number(l.valor); return a; }, { receita: 0, despesa: 0 });
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div class="filtros">
+          <input type="search" id="f-q" placeholder="Buscar…" value="${esc(f.q)}">
+          <select id="f-tipo"><option value="todos">Receitas e despesas</option><option value="despesa">Só despesas</option><option value="receita">Só receitas</option></select>
+          <select id="f-status"><option value="todos">Qualquer status</option><option value="aberto">Em aberto</option><option value="pago">Pagos/recebidos</option></select>
+          <select id="f-cat"><option value="">Todas as categorias</option>${S.cats.map((c) => `<option value="${c.id}">${esc(c.nome)}</option>`).join('')}</select>
+        </div>
+        <div class="filtros"><button type="button" class="btn" data-novo="receita">+ Receita</button><button type="button" class="btn btn-primary" data-novo="despesa">+ Despesa</button></div>
+      </div>
+      <div class="tabela-wrap"><table>
+        <thead><tr><th>Venc.</th><th>Descrição</th><th class="esconde-mobile">Categoria</th><th class="esconde-mobile">Compet.</th><th>Status</th><th class="r">Valor</th><th></th></tr></thead>
+        <tbody>${lista.length ? lista.map((l) => {
+          const st = statusDe(l);
+          return `<tr data-id="${l.id}">
+            <td class="num">${dataBR(l.vencimento)}</td>
+            <td class="desc">${esc(l.descricao)}${l.recorrencia_id ? ' <span class="chip neutro" title="Recorrente">↻</span>' : ''}${l.observacao ? `<small>${esc(l.observacao)}</small>` : ''}</td>
+            <td class="esconde-mobile">${esc(cb[l.categoria_id]?.nome || '—')}</td>
+            <td class="esconde-mobile num">${nomeMesC(mesDe(l.competencia))}</td>
+            <td><span class="chip ${st.cls}">${st.ic} ${st.txt}</span></td>
+            <td class="r num">${l.tipo === 'despesa' ? '−' : '+'} ${R(l.valor)}</td>
+            <td class="r">${l.pagamento ? '' : `<button type="button" class="btn btn-sm" data-pagar="${l.id}">${l.tipo === 'receita' ? 'Recebido' : 'Pagar'}</button>`}</td>
+          </tr>`;
+        }).join('') : '<tr><td colspan="7" class="vazio">Nenhum lançamento com esses filtros.</td></tr>'}</tbody>
+        ${lista.length ? `<tfoot><tr><td colspan="3" class="esconde-mobile"></td><td colspan="2">Receitas ${R(tot.receita)} · Despesas ${R(tot.despesa)}</td><td class="r num">${R(tot.receita - tot.despesa)}</td><td></td></tr></tfoot>` : ''}
+      </table></div>
+    </div>`;
+
+  el.querySelector('#f-tipo').value = f.tipo;
+  el.querySelector('#f-status').value = f.status;
+  el.querySelector('#f-cat').value = f.cat;
+  const q$ = el.querySelector('#f-q');
+  q$.oninput = () => { f.q = q$.value; const pos = q$.selectionStart; render(); const n = document.getElementById('f-q'); n.focus(); n.setSelectionRange(pos, pos); };
+  el.querySelector('#f-tipo').onchange = (e) => { f.tipo = e.target.value; render(); };
+  el.querySelector('#f-status').onchange = (e) => { f.status = e.target.value; render(); };
+  el.querySelector('#f-cat').onchange = (e) => { f.cat = e.target.value; render(); };
+  ligarLinhas(el);
+  el.querySelectorAll('[data-novo]').forEach((b) => b.onclick = () => modalLanc(null, b.dataset.novo));
+}
+function ligarLinhas(el) {
+  el.querySelectorAll('tbody tr[data-id]').forEach((tr) => tr.onclick = (ev) => {
+    if (ev.target.closest('button')) return;
+    modalLanc(S.lanc.find((l) => l.id === tr.dataset.id));
+  });
+  el.querySelectorAll('[data-pagar]').forEach((b) => b.onclick = () => marcarPago(b.dataset.pagar, b));
+}
+async function marcarPago(id, btn) {
+  if (btn) btn.disabled = true;
+  const { error } = await sb.from('lancamentos').update({ pagamento: hojeStr() }).eq('id', id);
+  if (error) { toast(`Erro: ${error.message}`, true); if (btn) btn.disabled = false; return; }
+  const l = S.lanc.find((x) => x.id === id);
+  if (l) l.pagamento = hojeStr();
+  toast(l?.tipo === 'receita' ? 'Marcado como recebido hoje' : 'Marcado como pago hoje');
+  render();
+}
+
+/* =========================================================
+   A PAGAR / A RECEBER
+   ========================================================= */
+function viewPagar(el) {
+  const cb = catById();
+  const hoje = hojeStr();
+  const lista = pendentes(S.pagarAba);
+  const grupos = [
+    { t: 'Vencidas', f: (l) => l.vencimento < hoje },
+    { t: 'Vencem hoje', f: (l) => l.vencimento === hoje },
+    { t: 'Próximos 7 dias', f: (l) => l.vencimento > hoje && l.vencimento <= somaDias(hoje, 7) },
+    { t: 'Mais adiante', f: (l) => l.vencimento > somaDias(hoje, 7) },
+  ];
+  const linhas = (arr) => arr.map((l) => {
+    const st = statusDe(l);
+    return `<tr data-id="${l.id}"><td class="num">${dataBRc(l.vencimento)}</td>
+      <td class="desc">${esc(l.descricao)}<small>${esc(cb[l.categoria_id]?.nome || '')}</small></td>
+      <td><span class="chip ${st.cls}">${st.ic} ${st.txt}</span></td>
+      <td class="r num">${R(l.valor)}</td>
+      <td class="r"><button type="button" class="btn btn-sm" data-pagar="${l.id}">${l.tipo === 'receita' ? 'Recebido' : 'Pagar'}</button></td></tr>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div class="seg" id="aba"><button type="button" data-aba="despesa">A pagar</button><button type="button" data-aba="receita">A receber</button></div>
+        <span class="muted">Total em aberto: <b class="num">${R(lista.reduce((s, l) => s + Number(l.valor), 0))}</b></span>
+      </div>
+      ${lista.length ? grupos.map((g) => {
+        const arr = lista.filter(g.f);
+        if (!arr.length) return '';
+        return `<div class="grupo-titulo"><h3>${g.t}</h3><span class="muted num">${R(arr.reduce((s, l) => s + Number(l.valor), 0))}</span></div>
+          <div class="tabela-wrap"><table class="fixa"><colgroup><col style="width:120px"><col><col style="width:130px"><col style="width:130px"><col style="width:110px"></colgroup><tbody>${linhas(arr)}</tbody></table></div>`;
+      }).join('') : `<div class="vazio">Nada em aberto. ${S.pagarAba === 'despesa' ? 'Todas as contas estão pagas.' : ''}</div>`}
+    </div>`;
+  el.querySelectorAll('#aba button').forEach((b) => {
+    b.classList.toggle('ativo', b.dataset.aba === S.pagarAba);
+    b.onclick = () => { S.pagarAba = b.dataset.aba; render(); };
+  });
+  ligarLinhas(el);
+}
+
+/* =========================================================
+   RECORRENTES
+   ========================================================= */
+function viewRec(el) {
+  const cb = catById();
+  const lista = [...S.recs].sort((a, b) => (b.ativo - a.ativo) || a.tipo.localeCompare(b.tipo) || a.descricao.localeCompare(b.descricao));
+  const totalMes = S.recs.filter((r) => r.ativo && r.tipo === 'despesa').reduce((s, r) => s + Number(r.valor), 0);
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div><h2>Contas recorrentes</h2><p class="muted">Despesas fixas ativas somam <b class="num">${R(totalMes)}</b> por mês</p></div>
+        <button type="button" class="btn btn-primary" id="nova-rec">+ Nova recorrente</button>
+      </div>
+      <div class="tabela-wrap"><table>
+        <thead><tr><th>Descrição</th><th class="esconde-mobile">Categoria</th><th>Dia</th><th class="esconde-mobile">Período</th><th>Status</th><th class="r">Valor</th></tr></thead>
+        <tbody>${lista.length ? lista.map((r) => `<tr data-rec="${r.id}">
+          <td class="desc">${esc(r.descricao)}<small>${r.tipo === 'receita' ? 'Receita' : 'Despesa'}</small></td>
+          <td class="esconde-mobile">${esc(cb[r.categoria_id]?.nome || '—')}</td>
+          <td class="num">${r.dia_vencimento}</td>
+          <td class="esconde-mobile num">${nomeMesC(mesDe(r.inicio))} → ${r.fim ? nomeMesC(mesDe(r.fim)) : 'sem fim'}</td>
+          <td>${r.ativo ? '<span class="chip ok">✓ Ativa</span>' : '<span class="chip neutro">Pausada</span>'}</td>
+          <td class="r num">${R(r.valor)}</td></tr>`).join('')
+          : '<tr><td colspan="6" class="vazio">Nenhuma conta recorrente. Cadastre aqui o que se repete todo mês: ferramentas, contabilidade, pró-labore…</td></tr>'}</tbody>
+      </table></div>
+      <p class="nota">Cada recorrente é lançada sozinha, mês a mês, até o mês seguinte ao atual. Alterar o valor aqui vale para os próximos lançamentos; os que já foram criados você edita em Lançamentos.</p>
+    </div>`;
+  el.querySelector('#nova-rec').onclick = () => modalRec(null);
+  el.querySelectorAll('tr[data-rec]').forEach((tr) => tr.onclick = () => modalRec(S.recs.find((r) => r.id === tr.dataset.rec)));
+}
+
+/* =========================================================
+   PROJEÇÃO
+   ========================================================= */
+function viewProj(el) {
+  const cb = catById();
+  const atual = mesDe(hojeStr());
+  const meses = Array.from({ length: 6 }, (_, i) => somaMes(atual, i + 1));
+  const base = [1, 2, 3].map((i) => somaMes(atual, -i));
+  const despCats = S.cats.filter((c) => c.tipo === 'despesa' && !c.deducao);
+
+  // média das despesas variáveis (não recorrentes) dos últimos 3 meses fechados
+  const media = {};
+  for (const l of S.lanc) {
+    if (l.tipo !== 'despesa' || l.recorrencia_id || cb[l.categoria_id]?.deducao) continue;
+    if (!base.includes(mesDe(l.competencia))) continue;
+    media[l.categoria_id] = (media[l.categoria_id] || 0) + Number(l.valor) / 3;
+  }
+  const linhas = despCats.map((c) => {
+    const vals = meses.map((m) => {
+      let lancado = 0, avulso = 0;
+      for (const l of S.lanc) {
+        if (l.tipo !== 'despesa' || l.categoria_id !== c.id || mesDe(l.competencia) !== m) continue;
+        lancado += Number(l.valor);
+        if (!l.recorrencia_id) avulso += Number(l.valor);
+      }
+      let recPend = 0;
+      for (const r of S.recs) {
+        if (!r.ativo || r.tipo !== 'despesa' || r.categoria_id !== c.id) continue;
+        if (inicioMes(m) < r.inicio || (r.fim && inicioMes(m) > r.fim)) continue;
+        if (r.gerado_ate && inicioMes(m) <= r.gerado_ate) continue; // já virou lançamento
+        recPend += Number(r.valor);
+      }
+      return lancado + recPend + Math.max(0, (media[c.id] || 0) - avulso);
+    });
+    return { c, vals, tot: vals.reduce((a, b) => a + b, 0) };
+  }).filter((x) => x.tot > 0);
+  const totais = meses.map((_, i) => linhas.reduce((s, x) => s + x.vals[i], 0));
+  const temBase = Object.keys(media).length > 0;
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head"><div><h2>Custo projetado por mês</h2><p class="muted">Recorrentes + contas já lançadas + média das despesas variáveis dos últimos 3 meses</p></div></div>
+      <div id="graf-proj"></div>
+    </div>
+    <div class="card mt">
+      <div class="card-head"><h2>Por categoria</h2></div>
+      <div class="tabela-wrap"><table class="num">
+        <thead><tr><th>Categoria</th>${meses.map((m) => `<th class="r">${nomeMesC(m)}</th>`).join('')}</tr></thead>
+        <tbody>${linhas.length ? linhas.map((x) => `<tr style="cursor:default"><td>${esc(x.c.nome)}</td>${x.vals.map((v) => `<td class="r">${v ? R(v) : '—'}</td>`).join('')}</tr>`).join('')
+          : `<tr><td colspan="7" class="vazio">Ainda não há dados para projetar. Cadastre suas recorrentes e lance as despesas do mês.</td></tr>`}</tbody>
+        ${linhas.length ? `<tfoot><tr><td>Total</td>${totais.map((v) => `<td class="r">${R(v)}</td>`).join('')}</tr></tfoot>` : ''}
+      </table></div>
+      ${temBase ? '' : '<p class="nota">A média das despesas variáveis passa a valer quando houver lançamentos nos meses anteriores. Até lá, a projeção mostra só recorrentes e contas já agendadas.</p>'}
+    </div>`;
+
+  const alvo = el.querySelector('#graf-proj');
+  if (!linhas.length) { alvo.innerHTML = '<div class="vazio">Sem dados ainda.</div>'; return; }
+  const max = Math.max(...totais, 1);
+  alvo.innerHTML = `<div class="barras">${meses.map((m, i) => `
+    <div class="barra-linha"><span class="nome" style="text-transform:capitalize">${nomeMes(m)}</span><span class="vals num"><b>${R(totais[i])}</b></span>
+    <div class="trilho"><span style="width:${(totais[i] / max) * 100}%"></span></div></div>`).join('')}</div>`;
+}
+
+/* =========================================================
+   CATEGORIAS
+   ========================================================= */
+function viewCats(el) {
+  const usados = new Set(S.lanc.map((l) => l.categoria_id));
+  const bloco = (tipo, titulo) => {
+    const arr = S.cats.filter((c) => c.tipo === tipo).sort((a, b) => (b.ativo - a.ativo) || a.ordem - b.ordem || a.nome.localeCompare(b.nome));
+    return `<div class="card">
+      <div class="card-head"><h2>${titulo}</h2><button type="button" class="btn btn-sm" data-nova-cat="${tipo}">+ Nova</button></div>
+      <div class="tabela-wrap"><table><tbody>${arr.map((c) => `<tr data-cat="${c.id}">
+        <td class="desc">${esc(c.nome)}${c.deducao ? '<small>Abate da receita (não entra como custo)</small>' : ''}</td>
+        <td>${tipo === 'despesa' ? `<span class="chip neutro">${c.natureza === 'fixa' ? 'Fixa' : 'Variável'}</span>` : ''}</td>
+        <td class="r">${c.ativo ? '' : '<span class="chip neutro">Inativa</span>'} ${usados.has(c.id) ? '' : '<span class="muted" style="font-size:12px">sem uso</span>'}</td>
+      </tr>`).join('')}</tbody></table></div></div>`;
+  };
+  el.innerHTML = `<div class="grid cols-2">${bloco('despesa', 'Despesas')}${bloco('receita', 'Receitas')}</div>`;
+  el.querySelectorAll('[data-nova-cat]').forEach((b) => b.onclick = () => modalCat(null, b.dataset.novaCat));
+  el.querySelectorAll('tr[data-cat]').forEach((tr) => tr.onclick = () => modalCat(S.cats.find((c) => c.id === tr.dataset.cat)));
+}
+
+/* =========================================================
+   FUNIL (fase 2)
+   ========================================================= */
+function viewFunil(el) {
+  el.innerHTML = `<div class="card em-breve"><h2>Painel do funil chega na fase 2</h2>
+    <p class="muted">Aqui vão entrar as métricas do funil e das campanhas, lidas das suas planilhas: painel do mês e acumulado mês a mês, cruzando faturamento com custos.</p></div>`;
+}
+
+/* =========================================================
+   MODAIS
+   ========================================================= */
+function abrirModal(titulo, corpo, aoMontar) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="modal-fundo"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(titulo)}">
+    <header><h2>${esc(titulo)}</h2><button type="button" class="icon-btn" data-fechar aria-label="Fechar">×</button></header>${corpo}</div></div>`;
+  const fechar = () => { root.innerHTML = ''; document.removeEventListener('keydown', esc$); };
+  const esc$ = (e) => { if (e.key === 'Escape') fechar(); };
+  document.addEventListener('keydown', esc$);
+  root.querySelector('[data-fechar]').onclick = fechar;
+  root.querySelector('.modal-fundo').onmousedown = (e) => { if (e.target.classList.contains('modal-fundo')) fechar(); };
+  aoMontar(root.querySelector('.modal'), fechar);
+  const primeiro = root.querySelector('input:not([type=hidden]):not([type=checkbox]), select');
+  if (primeiro) primeiro.focus();
+}
+const opcoesMes = (sel, ini = -12, fim = 13) => {
+  const base = mesDe(hojeStr());
+  const set = new Set(Array.from({ length: fim - ini }, (_, i) => somaMes(base, ini + i)));
+  if (sel) set.add(sel);
+  return [...set].sort().map((m) => `<option value="${m}"${m === sel ? ' selected' : ''}>${nomeMes(m)}</option>`).join('');
+};
+const opcoesCat = (tipo, sel) => S.cats.filter((c) => c.tipo === tipo && (c.ativo || c.id === sel))
+  .sort((a, b) => a.ordem - b.ordem).map((c) => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.nome)}</option>`).join('');
+const FORMAS = ['', 'Pix', 'Cartão de crédito', 'Boleto', 'Débito automático', 'Transferência', 'Dinheiro'];
+const opcoesForma = (sel) => FORMAS.map((f) => `<option value="${f}"${f === (sel || '') ? ' selected' : ''}>${f || '—'}</option>`).join('');
+
+function modalLanc(l, tipoNovo = 'despesa') {
+  const novo = !l;
+  const d = l || { tipo: tipoNovo, descricao: '', valor: null, categoria_id: '', vencimento: hojeStr(), competencia: inicioMes(mesDe(hojeStr())), pagamento: null, forma: '', observacao: '' };
+  let tipo = d.tipo;
+  let compTocada = !novo;
+  const corpo = `<form novalidate>
+    <div class="seg full" id="m-tipo"><button type="button" data-t="despesa">Despesa</button><button type="button" data-t="receita">Receita</button></div>
+    <div class="campos">
+      <label class="campo full">Descrição<input name="descricao" required maxlength="140" value="${esc(d.descricao)}" placeholder="Ex.: Meta Ads, Contador, Venda TAE…"></label>
+      <label class="campo">Valor (R$)<input name="valor" inputmode="decimal" required value="${valorInput(d.valor)}" placeholder="0,00"></label>
+      <label class="campo">Categoria<select name="categoria_id" required>${opcoesCat(tipo, d.categoria_id)}</select></label>
+      <label class="campo">Vencimento<input type="date" name="vencimento" required value="${d.vencimento}"></label>
+      <label class="campo">Competência<select name="competencia">${opcoesMes(mesDe(d.competencia))}</select></label>
+      <label class="campo">Forma de pagamento<select name="forma">${opcoesForma(d.forma)}</select></label>
+      <label class="campo">Data do pagamento<input type="date" name="pagamento" value="${d.pagamento || ''}"></label>
+      <label class="check full"><input type="checkbox" name="pago" ${d.pagamento ? 'checked' : ''}> <span id="lbl-pago">${tipo === 'receita' ? 'Já recebido' : 'Já pago'}</span></label>
+      ${novo ? `<label class="check full"><input type="checkbox" name="repetir"> Repetir todo mês (vira uma conta recorrente)</label>` : ''}
+      <label class="campo full">Observação<input name="observacao" maxlength="300" value="${esc(d.observacao || '')}"></label>
+    </div>
+    <p class="erro" id="m-erro"></p>
+    <div class="acoes">${novo ? '' : '<button type="button" class="btn btn-danger" id="m-apagar">Excluir</button>'}
+      <div><button type="button" class="btn" data-cancelar>Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div></div>
+  </form>`;
+  abrirModal(novo ? 'Novo lançamento' : 'Editar lançamento', corpo, (m, fechar) => {
+    const f = m.querySelector('form');
+    const segs = m.querySelectorAll('#m-tipo button');
+    const pintaTipo = () => {
+      segs.forEach((b) => b.classList.toggle('ativo', b.dataset.t === tipo));
+      m.querySelector('#lbl-pago').textContent = tipo === 'receita' ? 'Já recebido' : 'Já pago';
+    };
+    pintaTipo();
+    segs.forEach((b) => b.onclick = () => { tipo = b.dataset.t; f.categoria_id.innerHTML = opcoesCat(tipo, ''); pintaTipo(); });
+    f.competencia.onchange = () => (compTocada = true);
+    f.vencimento.onchange = () => { if (!compTocada && f.vencimento.value) f.competencia.value = mesDe(f.vencimento.value); };
+    f.pago.onchange = () => { if (f.pago.checked && !f.pagamento.value) f.pagamento.value = hojeStr(); if (!f.pago.checked) f.pagamento.value = ''; };
+    f.pagamento.onchange = () => (f.pago.checked = !!f.pagamento.value);
+    m.querySelector('[data-cancelar]').onclick = fechar;
+
+    const apagar = m.querySelector('#m-apagar');
+    if (apagar) apagar.onclick = async () => {
+      if (apagar.dataset.conf !== '1') { apagar.dataset.conf = '1'; apagar.textContent = 'Confirmar exclusão'; return; }
+      const { error } = await sb.from('lancamentos').delete().eq('id', l.id);
+      if (error) return toast(`Erro: ${error.message}`, true);
+      S.lanc = S.lanc.filter((x) => x.id !== l.id);
+      fechar(); toast('Lançamento excluído'); render();
+    };
+
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const erro = m.querySelector('#m-erro');
+      const valor = paraNumero(f.valor.value);
+      if (!f.descricao.value.trim()) return (erro.textContent = 'Preencha a descrição.');
+      if (!(valor >= 0) || f.valor.value.trim() === '') return (erro.textContent = 'Valor inválido.');
+      if (!f.categoria_id.value) return (erro.textContent = 'Escolha uma categoria.');
+      if (!f.vencimento.value) return (erro.textContent = 'Informe o vencimento.');
+      const btn = f.querySelector('[type=submit]'); btn.disabled = true;
+      const reg = {
+        tipo, descricao: f.descricao.value.trim(), valor, categoria_id: f.categoria_id.value,
+        vencimento: f.vencimento.value, competencia: inicioMes(f.competencia.value),
+        pagamento: f.pago.checked ? (f.pagamento.value || hojeStr()) : null,
+        forma: f.forma.value || null, observacao: f.observacao.value.trim() || null,
+      };
+      try {
+        if (novo && f.repetir?.checked) {
+          const dia = Number(reg.vencimento.slice(8, 10));
+          const { data: rec, error: e1 } = await sb.from('recorrencias').insert({
+            tipo, descricao: reg.descricao, valor, categoria_id: reg.categoria_id, dia_vencimento: dia,
+            inicio: reg.competencia, forma: reg.forma, gerado_ate: reg.competencia,
+          }).select().single();
+          if (e1) throw e1;
+          const { error: e2 } = await sb.from('lancamentos').insert({ ...reg, recorrencia_id: rec.id, origem: 'recorrente' });
+          if (e2) throw e2;
+          await sb.rpc('gerar_recorrencias');
+          S.recs.push(rec);
+          fechar(); toast('Conta recorrente criada'); await recarregarLanc(); return;
+        }
+        if (novo) {
+          const { data, error } = await sb.from('lancamentos').insert(reg).select().single();
+          if (error) throw error;
+          S.lanc.push(data);
+        } else {
+          const { data, error } = await sb.from('lancamentos').update(reg).eq('id', l.id).select().single();
+          if (error) throw error;
+          Object.assign(l, data);
+        }
+        fechar(); toast('Salvo'); render();
+      } catch (er) {
+        btn.disabled = false; erro.textContent = `Erro ao salvar: ${er.message}`;
+      }
+    };
+  });
+}
+
+function modalRec(r) {
+  const novo = !r;
+  const d = r || { tipo: 'despesa', descricao: '', valor: null, categoria_id: '', dia_vencimento: 10, inicio: inicioMes(mesDe(hojeStr())), fim: null, forma: '', ativo: true };
+  let tipo = d.tipo;
+  const corpo = `<form novalidate>
+    <div class="seg full" id="m-tipo"><button type="button" data-t="despesa">Despesa</button><button type="button" data-t="receita">Receita</button></div>
+    <div class="campos">
+      <label class="campo full">Descrição<input name="descricao" required maxlength="140" value="${esc(d.descricao)}" placeholder="Ex.: Make, Contador, Pró-labore"></label>
+      <label class="campo">Valor mensal (R$)<input name="valor" inputmode="decimal" required value="${valorInput(d.valor)}" placeholder="0,00"></label>
+      <label class="campo">Categoria<select name="categoria_id">${opcoesCat(tipo, d.categoria_id)}</select></label>
+      <label class="campo">Dia do vencimento<input type="number" name="dia" min="1" max="31" required value="${d.dia_vencimento}"></label>
+      <label class="campo">Forma de pagamento<select name="forma">${opcoesForma(d.forma)}</select></label>
+      <label class="campo">Começa em<select name="inicio">${opcoesMes(mesDe(d.inicio), -12, 13)}</select></label>
+      <label class="campo">Termina em<select name="fim"><option value="">Sem data para terminar</option>${opcoesMes(d.fim ? mesDe(d.fim) : '', 0, 37)}</select></label>
+      ${novo ? '' : `<label class="check full"><input type="checkbox" name="ativo" ${d.ativo ? 'checked' : ''}> Ativa (desmarque para pausar)</label>`}
+    </div>
+    <p class="erro" id="m-erro"></p>
+    <div class="acoes">${novo ? '' : '<button type="button" class="btn btn-danger" id="m-apagar">Excluir</button>'}
+      <div><button type="button" class="btn" data-cancelar>Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div></div>
+  </form>`;
+  abrirModal(novo ? 'Nova conta recorrente' : 'Editar conta recorrente', corpo, (m, fechar) => {
+    const f = m.querySelector('form');
+    if (!d.fim) f.fim.value = '';
+    const segs = m.querySelectorAll('#m-tipo button');
+    const pinta = () => segs.forEach((b) => b.classList.toggle('ativo', b.dataset.t === tipo));
+    pinta();
+    segs.forEach((b) => b.onclick = () => { tipo = b.dataset.t; f.categoria_id.innerHTML = opcoesCat(tipo, ''); pinta(); });
+    m.querySelector('[data-cancelar]').onclick = fechar;
+    const apagar = m.querySelector('#m-apagar');
+    if (apagar) apagar.onclick = async () => {
+      if (apagar.dataset.conf !== '1') { apagar.dataset.conf = '1'; apagar.textContent = 'Confirmar (lançamentos já criados ficam)'; return; }
+      const { error } = await sb.from('recorrencias').delete().eq('id', r.id);
+      if (error) return toast(`Erro: ${error.message}`, true);
+      S.recs = S.recs.filter((x) => x.id !== r.id);
+      fechar(); toast('Recorrente excluída'); await recarregarLanc();
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const erro = m.querySelector('#m-erro');
+      const valor = paraNumero(f.valor.value);
+      const dia = Number(f.dia.value);
+      if (!f.descricao.value.trim()) return (erro.textContent = 'Preencha a descrição.');
+      if (!(valor >= 0) || f.valor.value.trim() === '') return (erro.textContent = 'Valor inválido.');
+      if (!f.categoria_id.value) return (erro.textContent = 'Escolha uma categoria.');
+      if (!(dia >= 1 && dia <= 31)) return (erro.textContent = 'Dia deve ser entre 1 e 31.');
+      if (f.fim.value && f.fim.value < f.inicio.value) return (erro.textContent = 'O término não pode ser antes do início.');
+      const btn = f.querySelector('[type=submit]'); btn.disabled = true;
+      const reg = {
+        tipo, descricao: f.descricao.value.trim(), valor, categoria_id: f.categoria_id.value, dia_vencimento: dia,
+        inicio: inicioMes(f.inicio.value), fim: f.fim.value ? inicioMes(f.fim.value) : null, forma: f.forma.value || null,
+        ativo: novo ? true : f.ativo.checked,
+      };
+      const q = novo ? sb.from('recorrencias').insert(reg) : sb.from('recorrencias').update(reg).eq('id', r.id);
+      const { data, error } = await q.select().single();
+      if (error) { btn.disabled = false; erro.textContent = `Erro ao salvar: ${error.message}`; return; }
+      if (novo) S.recs.push(data); else Object.assign(r, data);
+      await sb.rpc('gerar_recorrencias');
+      fechar(); toast('Recorrente salva');
+      S.recs = await buscarTudo('recorrencias', 'descricao');
+      await recarregarLanc();
+    };
+  });
+}
+
+function modalCat(c, tipoNovo = 'despesa') {
+  const novo = !c;
+  const d = c || { nome: '', tipo: tipoNovo, natureza: 'variavel', deducao: false, ativo: true, ordem: 99 };
+  const corpo = `<form novalidate>
+    <div class="campos">
+      <label class="campo full">Nome<input name="nome" required maxlength="60" value="${esc(d.nome)}"></label>
+      ${d.tipo === 'despesa' ? `<label class="campo">Natureza<select name="natureza"><option value="variavel">Variável</option><option value="fixa">Fixa</option></select></label>
+      <label class="check full"><input type="checkbox" name="deducao" ${d.deducao ? 'checked' : ''}> Abate da receita (ex.: reembolsos), em vez de contar como custo</label>` : ''}
+      ${novo ? '' : `<label class="check full"><input type="checkbox" name="ativo" ${d.ativo ? 'checked' : ''}> Ativa (inativas somem dos formulários)</label>`}
+    </div>
+    <p class="erro" id="m-erro"></p>
+    <div class="acoes">${novo ? '' : '<button type="button" class="btn btn-danger" id="m-apagar">Excluir</button>'}
+      <div><button type="button" class="btn" data-cancelar>Cancelar</button><button type="submit" class="btn btn-primary">Salvar</button></div></div>
+  </form>`;
+  abrirModal(novo ? `Nova categoria de ${d.tipo}` : 'Editar categoria', corpo, (m, fechar) => {
+    const f = m.querySelector('form');
+    if (f.natureza) f.natureza.value = d.natureza;
+    m.querySelector('[data-cancelar]').onclick = fechar;
+    const apagar = m.querySelector('#m-apagar');
+    if (apagar) apagar.onclick = async () => {
+      if (S.lanc.some((l) => l.categoria_id === c.id) || S.recs.some((r) => r.categoria_id === c.id)) {
+        m.querySelector('#m-erro').textContent = 'Essa categoria já tem lançamentos. Desmarque "Ativa" para escondê-la.';
+        return;
+      }
+      const { error } = await sb.from('categorias').delete().eq('id', c.id);
+      if (error) return toast(`Erro: ${error.message}`, true);
+      S.cats = S.cats.filter((x) => x.id !== c.id);
+      fechar(); toast('Categoria excluída'); render();
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const nome = f.nome.value.trim();
+      if (!nome) return (m.querySelector('#m-erro').textContent = 'Preencha o nome.');
+      const reg = { nome, tipo: d.tipo, natureza: f.natureza ? f.natureza.value : 'variavel', deducao: f.deducao ? f.deducao.checked : false, ativo: novo ? true : f.ativo.checked };
+      if (novo) reg.ordem = Math.max(0, ...S.cats.filter((x) => x.tipo === d.tipo).map((x) => x.ordem)) + 1;
+      const q = novo ? sb.from('categorias').insert(reg) : sb.from('categorias').update(reg).eq('id', c.id);
+      const { data, error } = await q.select().single();
+      if (error) { m.querySelector('#m-erro').textContent = error.code === '23505' ? 'Já existe uma categoria com esse nome.' : `Erro: ${error.message}`; return; }
+      if (novo) S.cats.push(data); else Object.assign(c, data);
+      fechar(); toast('Categoria salva'); render();
+    };
+  });
+}
+
+/* =========================================================
+   Navegação e autenticação
+   ========================================================= */
+function irPara(view) {
+  S.view = view;
+  history.replaceState(null, '', `#${view}`);
+  render();
+  window.scrollTo(0, 0);
+}
+function ligarShell() {
+  document.getElementById('nav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) irPara(b.dataset.view); };
+  document.querySelectorAll('[data-mes]').forEach((b) => b.onclick = () => { S.mes = somaMes(S.mes, Number(b.dataset.mes)); render(); });
+  document.querySelectorAll('#regime button').forEach((b) => b.onclick = () => { S.regime = b.dataset.regime; localStorage.setItem('regime', S.regime); render(); });
+  document.getElementById('novo').onclick = () => modalLanc(null, 'despesa');
+  document.getElementById('sair').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !document.querySelector('.modal') && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+      e.preventDefault(); modalLanc(null, 'despesa');
+    }
+  });
+  const h = location.hash.slice(1);
+  if (VIEWS.some((v) => v.id === h)) S.view = h;
+  addEventListener('hashchange', () => { const x = location.hash.slice(1); if (VIEWS.some((v) => v.id === x) && x !== S.view) { S.view = x; render(); } });
+  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'geral' && !document.querySelector('.modal')) render(); }, 200); });
+}
+
+function mostrarLogin() {
+  document.getElementById('app').classList.add('hidden');
+  document.getElementById('login').classList.remove('hidden');
+  const f = document.getElementById('login-form');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button'); btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value });
+    btn.disabled = false;
+    if (error) document.getElementById('login-erro').textContent = 'E-mail ou senha incorretos.';
+  };
+}
+let iniciado = false;
+function entrar(user) {
+  S.user = user;
+  document.getElementById('login').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  if (!iniciado) { iniciado = true; ligarShell(); }
+  carregar();
+}
+
+sb.auth.onAuthStateChange((evento, sessao) => {
+  if (evento === 'SIGNED_IN' && sessao && !S.user) entrar(sessao.user);
+  if (evento === 'SIGNED_OUT') { S.user = null; mostrarLogin(); }
+});
+const { data: { session } } = await sb.auth.getSession();
+if (session) { if (!S.user) entrar(session.user); } else if (!S.user) mostrarLogin();
