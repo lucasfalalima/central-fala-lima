@@ -56,7 +56,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [],
+  cats: [], lanc: [], recs: [], contas: [], vendas: [],
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -73,6 +73,7 @@ const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const ICON = {
   geral: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   lanc: ic('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+  vendas: ic('<path d="M12 2v20"/><path d="M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>'),
   pagar: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
   rec: ic('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
   proj: ic('<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>'),
@@ -81,6 +82,7 @@ const ICON = {
 };
 const VIEWS = [
   { id: 'geral', nome: 'Visão geral', icon: 'geral' },
+  { id: 'vendas', nome: 'Vendas', icon: 'vendas' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
   { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
@@ -130,13 +132,14 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
       buscarTudo('contas', 'nome'),
+      buscarTudo('vendas', 'data_venda'),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas });
+    Object.assign(S, { cats, lanc, recs, contas, vendas });
     render();
   } catch (e) {
     console.error(e);
@@ -158,11 +161,71 @@ function mesNoRegime(l, regime = S.regime) {
   if (regime === 'caixa') return l.pagamento ? mesDe(l.pagamento) : null;
   return mesDe(l.competencia);
 }
+// ---------- Vendas, impostos e repasses ----------
+const ALIQ = { pis: 0.0065, cofins: 0.03, irpj: 0.048, csll: 0.0288 };
+const ALIQ_TOTAL = ALIQ.pis + ALIQ.cofins + ALIQ.irpj + ALIQ.csll; // 11,33%
+const mesVenda = (v) => mesDe(diaLocal(v.data_venda));
+const vendasDoMes = (m) => S.vendas.filter((v) => v.status === 'paid' && mesVenda(v) === m);
+const custoVenda = (v) => Number(v.taxa_gateway) + Number(v.taxa_antecipacao);
+const impostoVenda = (v) => Number(v.valor_bruto) * ALIQ_TOTAL;
+const catNome = (nome, tipo = 'despesa') => S.cats.find((c) => c.nome === nome && c.tipo === tipo)?.id;
+// Lançamentos que não entram no regime de competência porque as vendas já representam o fato
+const soCaixa = (l) => l.origem === 'repasse' || (l.ref_externa || '').startsWith('darf:');
+const FERIADOS = ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'];
+const ehUtil = (d) => { const [a, m, dd] = d.split('-').map(Number); const w = new Date(a, m - 1, dd).getDay(); return w !== 0 && w !== 6 && !FERIADOS.includes(d.slice(5)); };
+const primeiroDiaUtil = (m) => { let d = inicioMes(m); while (!ehUtil(d)) d = somaDias(d, 1); return d; };
+const ultimoDiaUtil = (m) => { let d = somaDias(inicioMes(somaMes(m, 1)), -1); while (!ehUtil(d)) d = somaDias(d, -1); return d; };
+const diaUtilAte = (d) => { while (!ehUtil(d)) d = somaDias(d, -1); return d; };
+const temRef = (ref) => S.lanc.some((l) => l.ref_externa === ref);
+
+// Itens previstos calculados a partir das vendas (somem quando o valor real é registrado)
+function previstos() {
+  const hoje = hojeStr();
+  const out = [];
+  const meses = [...new Set(S.vendas.filter((v) => v.status === 'paid').map(mesVenda))].sort();
+  const cImp = catNome('Impostos');
+  for (const m of meses) {
+    const vs = vendasDoMes(m);
+    const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
+    const liquido = vs.reduce((t, v) => t + Number(v.valor_bruto) - custoVenda(v), 0);
+    const m1 = somaMes(m, 1);
+    const add = (o) => { if (o.vencimento >= hoje && !temRef(o.ref_externa) && o.valor > 0) out.push({ ...o, id: `v:${o.ref_externa}`, virtual: true, pagamento: null }); };
+    add({ tipo: 'receita', descricao: `Repasse Pagar.me (vendas de ${nomeMesC(m)})`, valor: liquido, vencimento: primeiroDiaUtil(m1), competencia: inicioMes(m), categoria_id: null, ref_externa: `repasse:${m}`, origem: 'repasse', forma: 'Transferência' });
+    add({ tipo: 'despesa', descricao: `PIS ${nomeMesC(m)} (calculado)`, valor: bruto * ALIQ.pis, vencimento: diaUtilAte(`${m1}-25`), competencia: inicioMes(m), categoria_id: cImp, ref_externa: `darf:pis:${m}`, forma: 'DARF' });
+    add({ tipo: 'despesa', descricao: `COFINS ${nomeMesC(m)} (calculado)`, valor: bruto * ALIQ.cofins, vencimento: diaUtilAte(`${m1}-25`), competencia: inicioMes(m), categoria_id: cImp, ref_externa: `darf:cofins:${m}`, forma: 'DARF' });
+  }
+  // IRPJ e CSLL por trimestre
+  const tris = {};
+  for (const m of meses) { const [a, mm] = m.split('-').map(Number); const q = Math.ceil(mm / 3); (tris[`${a}-T${q}`] ||= { a, q, bruto: 0 }).bruto += vendasDoMes(m).reduce((t, v) => t + Number(v.valor_bruto), 0); }
+  for (const [k, t] of Object.entries(tris)) {
+    const fimTri = `${t.a}-${pad(t.q * 3)}`;
+    const venc = ultimoDiaUtil(somaMes(fimTri, 1));
+    for (const [imp, nome] of [['irpj', 'IRPJ'], ['csll', 'CSLL']]) {
+      const ref = `darf:${imp}:${k}`;
+      if (venc >= hojeStr() && !temRef(ref)) out.push({ id: `v:${ref}`, virtual: true, tipo: 'despesa', descricao: `${nome} ${t.q}º tri/${t.a} (calculado sobre as vendas)`, valor: t.bruto * ALIQ[imp], vencimento: venc, competencia: inicioMes(fimTri), categoria_id: cImp, ref_externa: ref, forma: 'DARF', pagamento: null });
+    }
+  }
+  return out;
+}
+
 function resumo(mes, regime = S.regime) {
   const cb = catById();
-  const r = { bruta: 0, deducoes: 0, despesas: 0, fixas: 0, variaveis: 0, porCat: {}, porCatRec: {} };
+  const r = { bruta: 0, deducoes: 0, despesas: 0, fixas: 0, variaveis: 0, porCat: {}, porCatRec: {}, taxasVenda: 0, impostosVenda: 0, nVendas: 0 };
+  if (regime !== 'caixa') {
+    const cTax = catNome('Taxas de venda'), cImp = catNome('Impostos');
+    for (const v of vendasDoMes(mes)) {
+      const b = Number(v.valor_bruto), tx = custoVenda(v), im = impostoVenda(v);
+      r.bruta += b; r.nVendas++;
+      r.porCatRec[v.categoria_id] = (r.porCatRec[v.categoria_id] || 0) + b;
+      r.taxasVenda += tx; r.impostosVenda += im;
+      r.despesas += tx + im; r.variaveis += tx + im;
+      r.porCat[cTax] = (r.porCat[cTax] || 0) + tx;
+      r.porCat[cImp] = (r.porCat[cImp] || 0) + im;
+    }
+  }
   for (const l of S.lanc) {
     if (mesNoRegime(l, regime) !== mes) continue;
+    if (regime !== 'caixa' && soCaixa(l)) continue;
     const v = Number(l.valor);
     const c = cb[l.categoria_id];
     if (l.tipo === 'receita') {
@@ -197,7 +260,7 @@ function saldoConta(c) {
 const saldoTotal = () => S.contas.filter((c) => c.ativo).reduce((t, c) => t + saldoConta(c), 0);
 function saldoPrevisto(ate) {
   let s = saldoTotal();
-  for (const l of S.lanc) if (!l.pagamento && l.vencimento <= ate) s += (l.tipo === 'receita' ? 1 : -1) * Number(l.valor);
+  for (const l of [...S.lanc, ...previstos()]) if (!l.pagamento && l.vencimento <= ate) s += (l.tipo === 'receita' ? 1 : -1) * Number(l.valor);
   return s;
 }
 const fimMes = (m) => somaDias(inicioMes(somaMes(m, 1)), -1);
@@ -209,15 +272,17 @@ function statusDe(l) {
   if (l.vencimento === hoje) return { cls: 'warn', txt: 'Vence hoje', ic: '•' };
   return { cls: 'neutro', txt: l.tipo === 'receita' ? 'A receber' : 'A pagar', ic: '○' };
 }
-function pendentes(tipo) {
-  return S.lanc.filter((l) => !l.pagamento && l.tipo === tipo).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+function pendentes(tipo, comPrevistos = true) {
+  const base = S.lanc.filter((l) => !l.pagamento && l.tipo === tipo);
+  const prev = comPrevistos ? previstos().filter((l) => l.tipo === tipo) : [];
+  return [...base, ...prev].sort((a, b) => a.vencimento.localeCompare(b.vencimento));
 }
 
 /* =========================================================
    Render geral
    ========================================================= */
 function renderNav() {
-  const vencidas = pendentes('despesa').filter((l) => l.vencimento < hojeStr()).length;
+  const vencidas = pendentes('despesa', false).filter((l) => l.vencimento < hojeStr()).length;
   document.getElementById('nav').innerHTML = VIEWS.map((v) => `
     <button type="button" class="nav-item${S.view === v.id ? ' ativo' : ''}" data-view="${v.id}">
       ${ICON[v.icon]}<span>${v.nome}</span>
@@ -232,13 +297,14 @@ function render() {
   document.getElementById('titulo').textContent = v.nome;
   document.getElementById('mes-label').textContent = nomeMes(S.mes);
   document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
-  const usaMes = ['geral', 'lanc'].includes(S.view);
+  const usaMes = ['geral', 'lanc', 'vendas'].includes(S.view);
   const usaRegime = S.view === 'geral';
   document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
     geral: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
+    vendas: 'Cada venda com o custo do gateway e dos impostos. Sincroniza com a Pagar.me 2x por dia.',
     pagar: 'Tudo que está em aberto, por data de vencimento.',
     rec: 'Contas fixas lançadas automaticamente todo mês.',
     proj: 'Estimativa de custos para os próximos 6 meses.',
@@ -247,7 +313,7 @@ function render() {
   };
   document.getElementById('subtitulo').textContent = sub[S.view];
   const el = document.getElementById('view');
-  ({ geral: viewGeral, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats, funil: viewFunil })[S.view](el);
+  ({ geral: viewGeral, vendas: viewVendas, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats, funil: viewFunil })[S.view](el);
 }
 
 /* =========================================================
@@ -291,7 +357,8 @@ function viewGeral(el) {
     <div class="grid kpis${S.contas.length ? ' mt' : ''}">
       <div class="card kpi"><div class="rotulo">Receita líquida</div><div class="valor">${R(r.liquida)}</div>
         <div class="det">${delta(r.liquida, ant.liquida, true)}</div>
-        ${r.deducoes ? `<div class="det">Bruta ${R(r.bruta)} · reembolsos −${R(r.deducoes)}</div>` : ''}</div>
+        ${r.nVendas ? `<div class="det">${r.nVendas} vendas · bruto ${R(r.bruta)}</div>` : ''}
+        ${r.deducoes ? `<div class="det">Reembolsos −${R(r.deducoes)}</div>` : ''}</div>
       <div class="card kpi"><div class="rotulo">Despesas</div><div class="valor">${R(r.despesas)}</div>
         <div class="det">${delta(r.despesas, ant.despesas, false)}</div>
         <div class="det">Fixas ${R(r.fixas)} · variáveis ${R(r.variaveis)}</div></div>
@@ -395,6 +462,52 @@ function escalaPasso(max) {
 }
 
 /* =========================================================
+   VENDAS
+   ========================================================= */
+function viewVendas(el) {
+  const cb = catById();
+  const vs = S.vendas.filter((v) => mesVenda(v) === S.mes).sort((a, b) => b.data_venda.localeCompare(a.data_venda));
+  const pagas = vs.filter((v) => v.status === 'paid');
+  const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
+  const bruto = soma((v) => Number(v.valor_bruto)), gw = soma((v) => Number(v.taxa_gateway)), ant = soma((v) => Number(v.taxa_antecipacao)), imp = soma(impostoVenda);
+  const liq = bruto - gw - ant - imp;
+  const estim = pagas.some((v) => v.antecipacao_estimada);
+  const porProd = {};
+  for (const v of pagas) { const k = v.categoria_id || 'x'; (porProd[k] ||= { n: 0, b: 0, c: 0, i: 0 }); porProd[k].n++; porProd[k].b += Number(v.valor_bruto); porProd[k].c += custoVenda(v); porProd[k].i += impostoVenda(v); }
+  const meio = (v) => v.meio === 'credit_card' ? `Cartão ${v.parcelas > 1 ? v.parcelas + 'x' : 'à vista'}` : v.meio === 'pix' ? 'Pix' : v.meio === 'boleto' ? 'Boleto' : (v.meio || '—');
+  const statusV = (v) => v.status === 'paid' ? '' : `<span class="chip bad">${v.status === 'refunded' ? 'Estornada' : 'Chargeback'}</span>`;
+  const pct2 = (a) => bruto ? ` <span class="muted">(${pct(a / bruto)})</span>` : '';
+  el.innerHTML = `
+    <div class="grid kpis">
+      <div class="card kpi"><div class="rotulo">Vendas</div><div class="valor">${pagas.length}</div><div class="det">Ticket médio ${R(pagas.length ? bruto / pagas.length : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">o que os clientes pagaram (com juros)</div></div>
+      <div class="card kpi"><div class="rotulo">Gateway + antecipação</div><div class="valor">${R(gw + ant)}</div><div class="det">${pct(bruto ? (gw + ant) / bruto : NaN)} do bruto${estim ? ' · antecipação estimada até o dia 1' : ''}</div><div class="det">Impostos (11,33%): ${R(imp)}</div></div>
+      <div class="card kpi"><div class="rotulo">Líquido das vendas</div><div class="valor">${R(liq)}</div><div class="det">${pct(bruto ? liq / bruto : NaN)} do bruto, depois de taxas e impostos</div></div>
+    </div>
+    <div class="card mt">
+      <div class="card-head"><h2>Por produto</h2></div>
+      <div class="tabela-wrap"><table class="num"><thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Bruto</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Líquido</th></tr></thead>
+      <tbody>${Object.entries(porProd).sort((a, b) => b[1].b - a[1].b).map(([k, p]) => `<tr style="cursor:default"><td>${esc(cb[k]?.nome || 'Sem categoria')}</td><td class="r">${p.n}</td><td class="r">${R(p.b)}</td><td class="r">−${R(p.c)}</td><td class="r">−${R(p.i)}</td><td class="r"><b>${R(p.b - p.c - p.i)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma venda neste mês.</td></tr>'}</tbody>
+      ${pagas.length ? `<tfoot><tr><td>Total</td><td class="r">${pagas.length}</td><td class="r">${R(bruto)}</td><td class="r">−${R(gw + ant)}${pct2(gw + ant)}</td><td class="r">−${R(imp)}</td><td class="r">${R(liq)}</td></tr></tfoot>` : ''}</table></div>
+    </div>
+    <div class="card mt">
+      <div class="card-head"><h2>Vendas do mês</h2><span class="muted">${vs.length} registro(s)</span></div>
+      <div class="tabela-wrap"><table>
+        <thead><tr><th>Data</th><th>Produto</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
+        <tbody>${vs.map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
+          <td class="num">${dataBR(diaLocal(v.data_venda))}</td>
+          <td class="desc">${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small>${esc(cb[v.categoria_id]?.nome || '')}</small></td>
+          <td class="esconde-mobile">${meio(v)}</td>
+          <td class="r num">${R(v.valor_bruto)}</td>
+          <td class="r num esconde-mobile" title="Taxa ${R(v.taxa_gateway)} + antecipação ${R(v.taxa_antecipacao)}${v.antecipacao_estimada ? ' (estimada)' : ''}">−${R(c)}${v.antecipacao_estimada ? '*' : ''}</td>
+          <td class="r num esconde-mobile">−${R(i)}</td>
+          <td class="r num"><b>${v.status === 'paid' ? R(Number(v.valor_bruto) - c - i) : '—'}</b></td></tr>`; }).join('') || '<tr><td colspan="7" class="vazio">Nenhuma venda neste mês.</td></tr>'}</tbody>
+      </table></div>
+      <p class="nota">* Antecipação estimada (2,09% ao mês até a data de cada parcela). O valor real entra sozinho depois da antecipação do dia 1. Impostos: PIS 0,65% + COFINS 3% + IRPJ 4,8% + CSLL 2,88% = 11,33% do bruto.</p>
+    </div>`;
+}
+
+/* =========================================================
    LANÇAMENTOS
    ========================================================= */
 function viewLanc(el) {
@@ -451,6 +564,10 @@ function viewLanc(el) {
   el.querySelectorAll('[data-novo]').forEach((b) => b.onclick = () => modalLanc(null, b.dataset.novo));
 }
 function ligarLinhas(el) {
+  const prev = previstos();
+  const abrirPrev = (id) => { const p = prev.find((x) => x.id === id); if (p) modalLanc(null, p.tipo, { ...p, valor: Math.round(p.valor * 100) / 100, id: undefined, virtual: undefined }); };
+  el.querySelectorAll('tr[data-virtual]').forEach((tr) => tr.onclick = (ev) => { if (!ev.target.closest('button')) abrirPrev(tr.dataset.virtual); });
+  el.querySelectorAll('[data-registrar]').forEach((b) => b.onclick = () => abrirPrev(b.dataset.registrar));
   el.querySelectorAll('tbody tr[data-id]').forEach((tr) => tr.onclick = (ev) => {
     if (ev.target.closest('button')) return;
     modalLanc(S.lanc.find((l) => l.id === tr.dataset.id));
@@ -484,6 +601,11 @@ function viewPagar(el) {
     { t: 'Mais adiante', f: (l) => l.vencimento > somaDias(hoje, 7) },
   ];
   const linhas = (arr) => arr.map((l) => {
+    if (l.virtual) return `<tr data-virtual="${l.id}"><td class="num">${dataBRc(l.vencimento)}</td>
+      <td class="desc">${esc(l.descricao)}<small>${l.tipo === 'receita' ? 'Previsto pelas vendas do mês' : 'Calculado pelas vendas · registre o valor da guia quando chegar'}</small></td>
+      <td><span class="chip neutro">≈ Previsto</span></td>
+      <td class="r num">${R(l.valor)}</td>
+      <td class="r"><button type="button" class="btn btn-sm" data-registrar="${l.id}">Registrar</button></td></tr>`;
     const st = statusDe(l);
     return `<tr data-id="${l.id}"><td class="num">${dataBRc(l.vencimento)}</td>
       <td class="desc">${esc(l.descricao)}<small>${esc(cb[l.categoria_id]?.nome || '')}</small></td>
@@ -668,7 +790,7 @@ const opcoesMes = (sel, ini = -12, fim = 13) => {
 };
 const opcoesCat = (tipo, sel) => S.cats.filter((c) => c.tipo === tipo && (c.ativo || c.id === sel))
   .sort((a, b) => a.ordem - b.ordem).map((c) => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.nome)}</option>`).join('');
-const FORMAS = ['', 'Pix', 'Cartão de crédito', 'Boleto', 'Débito automático', 'Transferência', 'Dinheiro'];
+const FORMAS = ['', 'Pix', 'Cartão de crédito', 'Boleto', 'DARF', 'Débito automático', 'Transferência', 'Dinheiro'];
 const opcoesForma = (sel) => FORMAS.map((f) => `<option value="${f}"${f === (sel || '') ? ' selected' : ''}>${f || '—'}</option>`).join('');
 
 // Pergunta se a ação vale só para este lançamento, para os próximos ou para todos da recorrência
@@ -695,9 +817,9 @@ function perguntarEscopo(acao) {
   });
 }
 
-function modalLanc(l, tipoNovo = 'despesa') {
+function modalLanc(l, tipoNovo = 'despesa', pre = null) {
   const novo = !l;
-  const d = l || { tipo: tipoNovo, descricao: '', valor: null, categoria_id: '', vencimento: hojeStr(), competencia: inicioMes(mesDe(hojeStr())), pagamento: null, forma: '', observacao: '' };
+  const d = l || { tipo: tipoNovo, descricao: '', valor: null, categoria_id: '', vencimento: hojeStr(), competencia: inicioMes(mesDe(hojeStr())), pagamento: null, forma: '', observacao: '', ...(pre || {}) };
   let tipo = d.tipo;
   let compTocada = !novo;
   const corpo = `<form novalidate>
@@ -803,6 +925,7 @@ function modalLanc(l, tipoNovo = 'despesa') {
           fechar(); toast('Conta recorrente criada'); await recarregarLanc(); return;
         }
         if (novo) {
+          if (pre?.ref_externa) { reg.ref_externa = pre.ref_externa; if (pre.origem) reg.origem = pre.origem; reg.descricao = reg.descricao.replace(/ \((calculado|calculado sobre as vendas)\)$/, ''); }
           const { data, error } = await sb.from('lancamentos').insert(reg).select().single();
           if (error) throw error;
           S.lanc.push(data);
