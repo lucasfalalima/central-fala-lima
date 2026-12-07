@@ -1,5 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, DIA_FATURA_CARTAO } from './config.js';
+const CARTAO = 'Cartão de crédito';
+const DIA_FATURA = DIA_FATURA_CARTAO || 5;
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true },
@@ -9,6 +11,7 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
    Utilidades de data (tudo em strings 'AAAA-MM-DD', fuso local)
    ========================================================= */
 const pad = (n) => String(n).padStart(2, '0');
+const vencFatura = (mesComp) => `${somaMes(mesComp, 1)}-${String(DIA_FATURA).padStart(2, '0')}`;
 const hojeStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const mesDe = (s) => s.slice(0, 7);                         // 'AAAA-MM'
 const inicioMes = (m) => `${m}-01`;
@@ -435,6 +438,9 @@ function viewPagar(el) {
   const cb = catById();
   const hoje = hojeStr();
   const lista = pendentes(S.pagarAba);
+  const porFatura = {};
+  if (S.pagarAba === 'despesa') for (const l of lista) if (l.forma === CARTAO) (porFatura[l.vencimento] ||= []).push(l);
+  const faturas = Object.entries(porFatura).sort().map(([venc, itens]) => ({ venc, itens, total: itens.reduce((s, l) => s + Number(l.valor), 0) }));
   const grupos = [
     { t: 'Vencidas', f: (l) => l.vencimento < hoje },
     { t: 'Vencem hoje', f: (l) => l.vencimento === hoje },
@@ -455,6 +461,9 @@ function viewPagar(el) {
         <div class="seg" id="aba"><button type="button" data-aba="despesa">A pagar</button><button type="button" data-aba="receita">A receber</button></div>
         <span class="muted">Total em aberto: <b class="num">${R(lista.reduce((s, l) => s + Number(l.valor), 0))}</b></span>
       </div>
+      ${faturas.length ? `<div class="faturas">${faturas.map((fa) => `
+        <div class="fatura ${fa.venc < hoje ? 'bad' : ''}"><div><span>Fatura do cartão · vence ${dataBRc(fa.venc)}</span><b class="num">${R(fa.total)}</b><small>${fa.itens.length} lançamento(s)</small></div>
+        <button type="button" class="btn btn-sm" data-fatura="${fa.venc}">Marcar fatura paga</button></div>`).join('')}</div>` : ''}
       ${lista.length ? grupos.map((g) => {
         const arr = lista.filter(g.f);
         if (!arr.length) return '';
@@ -462,6 +471,15 @@ function viewPagar(el) {
           <div class="tabela-wrap"><table class="fixa"><colgroup><col style="width:120px"><col><col style="width:130px"><col style="width:130px"><col style="width:110px"></colgroup><tbody>${linhas(arr)}</tbody></table></div>`;
       }).join('') : `<div class="vazio">Nada em aberto. ${S.pagarAba === 'despesa' ? 'Todas as contas estão pagas.' : ''}</div>`}
     </div>`;
+  el.querySelectorAll('[data-fatura]').forEach((b) => b.onclick = async () => {
+    if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Confirmar: marcar todos como pagos hoje'; return; }
+    b.disabled = true;
+    const ids = porFatura[b.dataset.fatura].map((l) => l.id);
+    const { error } = await sb.from('lancamentos').update({ pagamento: hojeStr() }).in('id', ids);
+    if (error) { toast(`Erro: ${error.message}`, true); b.disabled = false; return; }
+    for (const l of porFatura[b.dataset.fatura]) l.pagamento = hojeStr();
+    toast(`Fatura marcada como paga (${ids.length} lançamentos)`); render();
+  });
   el.querySelectorAll('#aba button').forEach((b) => {
     b.classList.toggle('ativo', b.dataset.aba === S.pagarAba);
     b.onclick = () => { S.pagarAba = b.dataset.aba; render(); };
@@ -487,7 +505,7 @@ function viewRec(el) {
         <tbody>${lista.length ? lista.map((r) => `<tr data-rec="${r.id}">
           <td class="desc">${esc(r.descricao)}<small>${r.tipo === 'receita' ? 'Receita' : 'Despesa'}</small></td>
           <td class="esconde-mobile">${esc(cb[r.categoria_id]?.nome || '—')}</td>
-          <td class="num">${r.dia_vencimento}</td>
+          <td class="num">${r.dia_vencimento}${r.meses_ate_vencimento ? ' <span class="chip neutro" title="Vence na fatura do mês seguinte">cartão</span>' : ''}</td>
           <td class="esconde-mobile num">${nomeMesC(mesDe(r.inicio))} → ${r.fim ? nomeMesC(mesDe(r.fim)) : 'sem fim'}</td>
           <td>${r.ativo ? '<span class="chip ok">✓ Ativa</span>' : '<span class="chip neutro">Pausada</span>'}</td>
           <td class="r num">${R(r.valor)}</td></tr>`).join('')
@@ -649,7 +667,9 @@ function modalLanc(l, tipoNovo = 'despesa') {
     };
     pintaTipo();
     segs.forEach((b) => b.onclick = () => { tipo = b.dataset.t; f.categoria_id.innerHTML = opcoesCat(tipo, ''); pintaTipo(); });
-    f.competencia.onchange = () => (compTocada = true);
+    const ajustaFatura = () => { if (f.forma.value === CARTAO) f.vencimento.value = vencFatura(f.competencia.value); };
+    f.competencia.onchange = () => { compTocada = true; ajustaFatura(); };
+    f.forma.onchange = () => { if (f.forma.value === CARTAO) { compTocada = true; ajustaFatura(); toast(`Vencimento ajustado para a fatura do cartão (dia ${DIA_FATURA} do mês seguinte)`); } };
     f.vencimento.onchange = () => { if (!compTocada && f.vencimento.value) f.competencia.value = mesDe(f.vencimento.value); };
     f.pago.onchange = () => { if (f.pago.checked && !f.pagamento.value) f.pagamento.value = hojeStr(); if (!f.pago.checked) f.pagamento.value = ''; };
     f.pagamento.onchange = () => (f.pago.checked = !!f.pagamento.value);
@@ -681,9 +701,11 @@ function modalLanc(l, tipoNovo = 'despesa') {
       };
       try {
         if (novo && f.repetir?.checked) {
-          const dia = Number(reg.vencimento.slice(8, 10));
+          const noCartao = reg.forma === CARTAO;
+          const dia = noCartao ? DIA_FATURA : Number(reg.vencimento.slice(8, 10));
           const { data: rec, error: e1 } = await sb.from('recorrencias').insert({
             tipo, descricao: reg.descricao, valor, categoria_id: reg.categoria_id, dia_vencimento: dia,
+            meses_ate_vencimento: noCartao ? 1 : 0,
             inicio: reg.competencia, forma: reg.forma, gerado_ate: reg.competencia,
           }).select().single();
           if (e1) throw e1;
@@ -720,6 +742,7 @@ function modalRec(r) {
       <label class="campo full">Descrição<input name="descricao" required maxlength="140" value="${esc(d.descricao)}" placeholder="Ex.: Make, Contador, Pró-labore"></label>
       <label class="campo">Valor mensal (R$)<input name="valor" inputmode="decimal" required value="${valorInput(d.valor)}" placeholder="0,00"></label>
       <label class="campo">Categoria<select name="categoria_id">${opcoesCat(tipo, d.categoria_id)}</select></label>
+      <label class="check full"><input type="checkbox" name="cartao" ${d.meses_ate_vencimento ? 'checked' : ''}> No cartão de crédito (vence na fatura do mês seguinte, dia ${DIA_FATURA})</label>
       <label class="campo">Dia do vencimento<input type="number" name="dia" min="1" max="31" required value="${d.dia_vencimento}"></label>
       <label class="campo">Forma de pagamento<select name="forma">${opcoesForma(d.forma)}</select></label>
       <label class="campo">Começa em<select name="inicio">${opcoesMes(mesDe(d.inicio), -12, 13)}</select></label>
@@ -733,6 +756,7 @@ function modalRec(r) {
   abrirModal(novo ? 'Nova conta recorrente' : 'Editar conta recorrente', corpo, (m, fechar) => {
     const f = m.querySelector('form');
     if (!d.fim) f.fim.value = '';
+    f.cartao.onchange = () => { if (f.cartao.checked) { f.dia.value = DIA_FATURA; f.forma.value = CARTAO; } };
     const segs = m.querySelectorAll('#m-tipo button');
     const pinta = () => segs.forEach((b) => b.classList.toggle('ativo', b.dataset.t === tipo));
     pinta();
@@ -761,6 +785,7 @@ function modalRec(r) {
         tipo, descricao: f.descricao.value.trim(), valor, categoria_id: f.categoria_id.value, dia_vencimento: dia,
         inicio: inicioMes(f.inicio.value), fim: f.fim.value ? inicioMes(f.fim.value) : null, forma: f.forma.value || null,
         ativo: novo ? true : f.ativo.checked,
+        meses_ate_vencimento: f.cartao.checked ? 1 : 0,
       };
       const q = novo ? sb.from('recorrencias').insert(reg) : sb.from('recorrencias').update(reg).eq('id', r.id);
       const { data, error } = await q.select().single();
@@ -822,6 +847,7 @@ function modalCat(c, tipoNovo = 'despesa') {
    Navegação e autenticação
    ========================================================= */
 function irPara(view) {
+  document.getElementById('modal-root').innerHTML = '';
   S.view = view;
   history.replaceState(null, '', `#${view}`);
   render();

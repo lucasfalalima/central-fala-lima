@@ -218,6 +218,12 @@ tfoot td { font-weight: 600; border-bottom: 0; }
 .alerta.warn { background: var(--warn-bg); }
 .alerta.warn span { color: var(--warn); font-weight: 600; }
 
+.faturas { display: grid; gap: 8px; margin-bottom: 16px; }
+.fatura { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); }
+.fatura.bad { background: var(--bad-bg); }
+.fatura span { display: block; font-size: 12px; color: var(--ink-2); font-weight: 600; }
+.fatura b { display: block; font-size: 18px; }
+.fatura small { color: var(--ink-2); }
 .nota { font-size: 12px; color: var(--ink-2); margin: 12px 0 0; }
 
 /* ---------- Modal ---------- */
