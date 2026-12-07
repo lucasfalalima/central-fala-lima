@@ -136,6 +136,8 @@ async function carregar() {
     render();
   } catch (e) {
     console.error(e);
+    renderNav();
+    document.getElementById('mes-label').textContent = nomeMes(S.mes);
     document.getElementById('view').innerHTML = `<div class="card vazio">Não foi possível carregar os dados.<br><small>${esc(e.message || e)}</small></div>`;
   }
 }

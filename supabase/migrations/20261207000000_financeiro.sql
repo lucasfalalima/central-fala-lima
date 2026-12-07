@@ -149,3 +149,6 @@ revoke execute on function public.semear_categorias()  from public, anon;
 revoke execute on function public.gerar_recorrencias() from public, anon;
 grant  execute on function public.semear_categorias()  to authenticated;
 grant  execute on function public.gerar_recorrencias() to authenticated;
+
+-- Atualiza o cache da API para enxergar as tabelas novas.
+notify pgrst, 'reload schema';
