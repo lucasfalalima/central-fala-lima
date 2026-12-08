@@ -62,6 +62,7 @@ const S = {
   regime: localStorage.getItem('regime') || 'competencia',
   filtro: { tipo: 'todos', status: 'todos', cat: '', q: '' },
   pagarAba: 'despesa',
+  buscaVenda: '',
   mostrarTabela: false,
 };
 const catById = () => Object.fromEntries(S.cats.map((c) => [c.id, c]));
@@ -466,6 +467,9 @@ function escalaPasso(max) {
    ========================================================= */
 function viewVendas(el) {
   const cb = catById();
+  const qv = S.buscaVenda.trim().toLowerCase();
+  const casa = (v) => `${v.cliente_nome || ''} ${v.cliente_email || ''} ${v.produto || ''}`.toLowerCase().includes(qv);
+  const lista = qv ? S.vendas.filter(casa).sort((a, b) => b.data_venda.localeCompare(a.data_venda)) : null;
   const vs = S.vendas.filter((v) => mesVenda(v) === S.mes).sort((a, b) => b.data_venda.localeCompare(a.data_venda));
   const pagas = vs.filter((v) => v.status === 'paid');
   const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
@@ -491,20 +495,24 @@ function viewVendas(el) {
       ${pagas.length ? `<tfoot><tr><td>Total</td><td class="r">${pagas.length}</td><td class="r">${R(bruto)}</td><td class="r">−${R(gw + ant)}${pct2(gw + ant)}</td><td class="r">−${R(imp)}</td><td class="r">${R(liq)}</td></tr></tfoot>` : ''}</table></div>
     </div>
     <div class="card mt">
-      <div class="card-head"><h2>Vendas do mês</h2><span class="muted">${vs.length} registro(s)</span></div>
+      <div class="card-head"><h2>${qv ? `Resultado da busca` : 'Vendas do mês'}</h2>
+        <div class="filtros"><input type="search" id="busca-venda" placeholder="🔍 Buscar por nome, e-mail ou produto (todos os meses)" value="${esc(S.buscaVenda)}" style="min-width:320px"><span class="muted">${(lista || vs).length} registro(s)</span></div></div>
       <div class="tabela-wrap"><table>
-        <thead><tr><th>Data</th><th>Produto</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
-        <tbody>${vs.map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
-          <td class="num">${dataBR(diaLocal(v.data_venda))}</td>
-          <td class="desc">${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small>${esc(cb[v.categoria_id]?.nome || '')}</small></td>
-          <td class="esconde-mobile">${meio(v)}</td>
+        <thead><tr><th>Data</th><th>Produto e comprador</th><th class="esconde-mobile">E-mail</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
+        <tbody>${(lista || vs).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
+          <td class="num">${qv ? dataBRc(diaLocal(v.data_venda)) : dataBR(diaLocal(v.data_venda))}<small class="muted" style="display:block;font-size:11px">${new Date(v.data_venda).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small></td>
+          <td class="desc">${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small>${esc(v.cliente_nome || '—')}</small></td>
+          <td class="esconde-mobile email">${v.cliente_email ? `<a href="mailto:${esc(v.cliente_email)}">${esc(v.cliente_email)}</a>` : '—'}</td>
+          <td class="esconde-mobile" style="white-space:nowrap">${meio(v)}</td>
           <td class="r num">${R(v.valor_bruto)}</td>
           <td class="r num esconde-mobile" title="Taxa ${R(v.taxa_gateway)} + antecipação ${R(v.taxa_antecipacao)}${v.antecipacao_estimada ? ' (estimada)' : ''}">−${R(c)}${v.antecipacao_estimada ? '*' : ''}</td>
           <td class="r num esconde-mobile">−${R(i)}</td>
-          <td class="r num"><b>${v.status === 'paid' ? R(Number(v.valor_bruto) - c - i) : '—'}</b></td></tr>`; }).join('') || '<tr><td colspan="7" class="vazio">Nenhuma venda neste mês.</td></tr>'}</tbody>
+          <td class="r num"><b>${v.status === 'paid' ? R(Number(v.valor_bruto) - c - i) : '—'}</b></td></tr>`; }).join('') || `<tr><td colspan="8" class="vazio">${qv ? 'Nenhuma venda encontrada para essa busca.' : 'Nenhuma venda neste mês.'}</td></tr>`}</tbody>
       </table></div>
-      <p class="nota">* Antecipação estimada (2,09% ao mês até a data de cada parcela). O valor real entra sozinho depois da antecipação do dia 1. Impostos: PIS 0,65% + COFINS 3% + IRPJ 4,8% + CSLL 2,88% = 11,33% do bruto.</p>
+      <p class="nota">Gateway = taxa real da Pagar.me (e antecipação, quando houver). Impostos: PIS 0,65% + COFINS 3% + IRPJ 4,8% + CSLL 2,88% = 11,33% do bruto.</p>
     </div>`;
+  const b$ = el.querySelector('#busca-venda');
+  b$.oninput = () => { S.buscaVenda = b$.value; const pos = b$.selectionStart; render(); const n = document.getElementById('busca-venda'); n.focus(); n.setSelectionRange(pos, pos); };
 }
 
 /* =========================================================
