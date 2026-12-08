@@ -471,6 +471,22 @@ function escalaPasso(max) {
 /* =========================================================
    VENDAS
    ========================================================= */
+// Bolinha de identificação rápida por produto
+const COR_PRODUTO = [
+  [/acesso vital/i, '#f2b705', 'Acesso Vitalício'],
+  [/raio[- ]?x/i, '#2f7de1', 'Upsell Raio-X'],
+  [/mentoria|super comunica/i, '#8b5cf6', 'Mentoria'],
+  [/\btae\b|treino de aumento/i, '#22a447', 'TAE'],
+];
+const bolinha = (cor, titulo) => `<i class="bolinha" style="background:${cor}" title="${esc(titulo)}"></i>`;
+function bolinhasVenda(v) {
+  if (v.status !== 'paid') return bolinha('#e5484d', v.status === 'refunded' ? 'Reembolso' : 'Chargeback');
+  return (v.produto || '').split(' + ').map((item) => {
+    const c = COR_PRODUTO.find(([re]) => re.test(item));
+    return c ? bolinha(c[1], c[2]) : bolinha('#a0a0a0', item || 'Outro produto');
+  }).join('');
+}
+
 function viewVendas(el) {
   const cb = catById();
   const qv = S.buscaVenda.trim().toLowerCase();
@@ -503,12 +519,13 @@ function viewVendas(el) {
     <div class="card mt">
       <div class="card-head"><h2>${qv ? `Resultado da busca` : 'Vendas do mês'}</h2>
         <div class="filtros"><input type="search" id="busca-venda" placeholder="🔍 Buscar por nome, e-mail ou produto (todos os meses)" value="${esc(S.buscaVenda)}" style="min-width:320px"><span class="muted">${(lista || vs).length} registro(s)</span></div></div>
+      <div class="legenda-bolinhas">${bolinha('#22a447', 'TAE')} TAE ${bolinha('#f2b705', 'Acesso Vitalício')} Acesso Vitalício ${bolinha('#2f7de1', 'Upsell Raio-X')} Upsell Raio-X ${bolinha('#8b5cf6', 'Mentoria')} Mentoria ${bolinha('#a0a0a0', 'Outros')} Outros ${bolinha('#e5484d', 'Reembolso')} Reembolso / chargeback</div>
       <div class="tabela-wrap"><table>
         <thead><tr><th>Data</th><th>Produto e comprador</th><th class="esconde-mobile">E-mail</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
         <tbody>${(lista || vs).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
           <td class="num">${qv ? dataBRc(diaLocal(v.data_venda)) : dataBR(diaLocal(v.data_venda))}<small class="muted" style="display:block;font-size:11px">${new Date(v.data_venda).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small></td>
-          <td class="desc">${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small>${esc(v.cliente_nome || '—')}</small></td>
-          <td class="esconde-mobile email">${v.cliente_email ? `<a href="mailto:${esc(v.cliente_email)}">${esc(v.cliente_email)}</a>` : '—'}</td>
+          <td class="desc"><span class="bolinhas">${bolinhasVenda(v)}</span>${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small class="recuo">${esc(v.cliente_nome || '—')}</small></td>
+          <td class="esconde-mobile email">${v.cliente_email ? `<button type="button" class="copiar" data-copiar="${esc(v.cliente_email)}" title="Clique para copiar">${esc(v.cliente_email)}</button>` : '—'}</td>
           <td class="esconde-mobile" style="white-space:nowrap">${meio(v)}</td>
           <td class="r num">${R(v.valor_bruto)}</td>
           <td class="r num esconde-mobile" title="Taxa ${R(v.taxa_gateway)} + antecipação ${R(v.taxa_antecipacao)}${v.antecipacao_estimada ? ' (estimada)' : ''}">−${R(c)}${v.antecipacao_estimada ? '*' : ''}</td>
@@ -517,6 +534,12 @@ function viewVendas(el) {
       </table></div>
       <p class="nota">Gateway = taxa real da Pagar.me (e antecipação, quando houver). Impostos: PIS 0,65% + COFINS 3% + IRPJ 4,8% + CSLL 2,88% = 11,33% do bruto.</p>
     </div>`;
+  el.querySelectorAll('[data-copiar]').forEach((bt) => bt.onclick = async () => {
+    const txt = bt.dataset.copiar;
+    try { await navigator.clipboard.writeText(txt); }
+    catch { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+    toast(`E-mail copiado: ${txt}`);
+  });
   const b$ = el.querySelector('#busca-venda');
   b$.oninput = () => { S.buscaVenda = b$.value; const pos = b$.selectionStart; render(); const n = document.getElementById('busca-venda'); n.focus(); n.setSelectionRange(pos, pos); };
 }

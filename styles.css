@@ -231,9 +231,15 @@ tfoot td { font-weight: 600; border-bottom: 0; }
 .caixa-grid b.neg { color: var(--bad); }
 .caixa-grid small { color: var(--ink-2); font-size: 11px; }
 @media (max-width: 760px) { .caixa-grid { grid-template-columns: 1fr; } }
-td.email { font-size: 12px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.email a { color: var(--ink-2); text-decoration: none; }
-td.email a:hover { color: var(--accent); }
+td.email { font-size: 12px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.email .copiar { border: 0; background: none; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; color: var(--ink-2); cursor: copy; font-size: 12px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.email .copiar:hover { color: var(--accent); background: var(--accent-soft); }
+.bolinha { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: 0; flex: none; }
+.bolinhas { display: inline-flex; margin-right: 2px; }
+.bolinhas .bolinha + .bolinha { margin-left: -2px; }
+.desc small.recuo { padding-left: 18px; }
+.legenda-bolinhas { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12px; color: var(--ink-2); margin: -4px 0 10px; }
+.legenda-bolinhas .bolinha { margin-right: -8px; }
 .nota { font-size: 12px; color: var(--ink-2); margin: 12px 0 0; }
 
 /* ---------- Modal ---------- */
