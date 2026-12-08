@@ -56,7 +56,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [],
+  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [], ads: [],
+  adsPeriodo: 'mes',
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -74,6 +75,7 @@ const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const ICON = {
   geral: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   lanc: ic('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+  ads: ic('<path d="M3 11l18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>'),
   fin: ic('<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/>'),
   vendas: ic('<path d="M12 2v20"/><path d="M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>'),
   pagar: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
@@ -86,6 +88,7 @@ const VIEWS = [
   { id: 'geral', nome: 'Visão geral', icon: 'geral' },
   { id: 'fin', nome: 'Financeiro', icon: 'fin' },
   { id: 'vendas', nome: 'Vendas', icon: 'vendas' },
+  { id: 'ads', nome: 'Campanhas', icon: 'ads' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
   { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
@@ -134,7 +137,7 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
@@ -143,8 +146,9 @@ async function carregar() {
       buscarTudo('recebiveis', 'data_pagamento'),
       buscarTudo('gastos_ads', 'data'),
       buscarTudo('notas', 'emissao'),
+      buscarTudo('ads_diario', 'data'),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads });
     render();
   } catch (e) {
     console.error(e);
@@ -307,12 +311,13 @@ function render() {
   document.getElementById('titulo').textContent = v.nome;
   document.getElementById('mes-label').textContent = nomeMes(S.mes);
   document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
-  const usaMes = ['geral', 'fin', 'lanc', 'vendas'].includes(S.view);
+  const usaMes = ['geral', 'fin', 'lanc', 'vendas', 'ads'].includes(S.view);
   const usaRegime = S.view === 'fin';
   document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
-    geral: 'Performance do mês: investimento em anúncios, vendas, ROAS e funil.',
+    geral: 'Faturamento, investimento, vendas por produto e o resultado projetado do mês.',
+    ads: 'Desempenho do Meta Ads por campanha e por anúncio.',
     fin: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
     vendas: 'Cada venda com o custo do gateway e dos impostos. Sincroniza com a Pagar.me 2x por dia.',
@@ -323,7 +328,7 @@ function render() {
   };
   document.getElementById('subtitulo').textContent = sub[S.view];
   const el = document.getElementById('view');
-  ({ geral: viewPerformance, fin: viewGeral, vendas: viewVendas, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
+  ({ geral: viewPerformance, fin: viewGeral, vendas: viewVendas, ads: viewAds, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
 }
 
 /* =========================================================
@@ -471,11 +476,49 @@ function escalaPasso(max) {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
 }
 
+// Períodos e totais de mídia
+const diasDoMes = (m) => { const out = []; for (let d = inicioMes(m); d <= fimMes(m); d = somaDias(d, 1)) out.push(d); return out; };
+const fmtN = (n) => new Intl.NumberFormat('pt-BR').format(Math.round(n || 0));
+const pctOuTraco = (a, b) => (b ? pct(a / b) : '—');
+const ehTAE = (v) => /treino de aumento/i.test(v.produto || '');
+const temBump = (v) => /acesso vital/i.test(v.produto || '');
+const temUpsell = (v) => /raio[- ]?x/i.test(v.produto || '');
+
+// Projeção do mês: realizado até hoje + ritmo diário dos dias já passados
+function projecaoMes(m) {
+  const hoje = hojeStr();
+  const total = diasDoMes(m).length;
+  const corrente = mesDe(hoje) === m;
+  const passados = corrente ? Number(hoje.slice(8, 10)) : (m < mesDe(hoje) ? total : 0);
+  const fator = passados ? total / passados : 0;
+  const vs = vendasDoMes(m);
+  const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const custosVenda = vs.reduce((t, v) => t + custoVenda(v) + impostoVenda(v), 0);
+  const invest = S.gastos.filter((g) => g.data.slice(0, 7) === m).reduce((t, g) => t + Number(g.gasto), 0);
+  // Custos fixos e operacionais: despesas do mês (competência), sem tráfego e sem impostos/taxas calculados das vendas
+  const cb = catById();
+  let fixos = 0;
+  const fixosPorCat = {};
+  for (const l of S.lanc) {
+    if (l.tipo !== 'despesa' || mesDe(l.competencia) !== m || soCaixa(l)) continue;
+    const c = cb[l.categoria_id];
+    if (c?.deducao || c?.nome === 'Tráfego pago') continue;
+    fixos += Number(l.valor);
+    fixosPorCat[c?.nome || 'Outros'] = (fixosPorCat[c?.nome || 'Outros'] || 0) + Number(l.valor);
+  }
+  const real = { bruto, custosVenda, invest, fixos, resultado: bruto - custosVenda - invest - fixos };
+  const proj = corrente
+    ? { bruto: bruto * fator, custosVenda: custosVenda * fator, invest: invest * fator, fixos, resultado: 0 }
+    : { ...real };
+  proj.resultado = proj.bruto - proj.custosVenda - proj.invest - proj.fixos;
+  return { real, proj, passados, total, corrente, fixosPorCat };
+}
+
 /* =========================================================
-   VISÃO GERAL — PERFORMANCE
+   VISÃO GERAL — RESULTADO
    ========================================================= */
 const ROAS_EMPATE = 1.3;
-const ehBump = (v) => /acesso vital/i.test(v.produto || '') && !/treino de aumento/i.test(v.produto || '');
+const ehBump = (v) => temBump(v) && !ehTAE(v);
 function chipRoas(r) {
   if (!isFinite(r)) return '<span class="chip neutro">—</span>';
   const t = r.toFixed(2).replace('.', ',');
@@ -485,8 +528,6 @@ function chipRoas(r) {
 }
 function viewPerformance(el) {
   const m = S.mes;
-  const ultimo = fimMes(m);
-  const dias = []; for (let d = inicioMes(m); d <= ultimo; d = somaDias(d, 1)) dias.push(d);
   const gastosMes = S.gastos.filter((g) => g.data.slice(0, 7) === m);
   const vendasMes = vendasDoMes(m);
   const invest = gastosMes.reduce((t, g) => t + Number(g.gasto), 0);
@@ -495,11 +536,18 @@ function viewPerformance(el) {
   const nVendas = vendasMes.filter((v) => !ehBump(v)).length;
   const roas = invest ? bruto / invest : NaN;
   const lucro = liqVendas - invest;
-  const soma = (k) => gastosMes.reduce((t, g) => t + (Number(g[k]) || 0), 0);
-  const funil = [
-    ['Impressões', soma('impressoes')], ['Cliques no link', soma('cliques_link')], ['Visitas à página', soma('lpv')],
-    ['Checkouts iniciados', soma('checkouts')], ['Compras (Meta)', soma('compras_meta')], ['Vendas reais', nVendas],
-  ];
+  const p = projecaoMes(m);
+
+  // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
+  const tae = vendasMes.filter(ehTAE);
+  const bump = vendasMes.filter(temBump);
+  const upsell = vendasMes.filter(temUpsell);
+  const outros = {};
+  for (const v of vendasMes) if (!ehTAE(v) && !temBump(v) && !temUpsell(v)) { const k = (catById()[v.categoria_id]?.nome) || v.produto || 'Outros'; (outros[k] ||= { n: 0, b: 0 }); outros[k].n++; outros[k].b += Number(v.valor_bruto); }
+  const somaB = (arr) => arr.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const linhaProd = (cor, nome, n, b, conv) => `<tr style="cursor:default"><td>${bolinha(cor, nome)}${esc(nome)}</td><td class="r">${n}</td><td class="r">${conv ?? ''}</td><td class="r">${R(b)}</td></tr>`;
+
+  const dias = diasDoMes(m);
   const porDia = dias.map((d) => {
     const inv = gastosMes.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
     const vs = vendasMes.filter((v) => diaLocal(v.data_venda) === d);
@@ -507,41 +555,54 @@ function viewPerformance(el) {
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
   });
   const ateHoje = porDia.filter((x) => x.d <= hojeStr());
-  const campanhas = {};
-  for (const g of gastosMes) { const k = g.campanha || g.campanha_id; (campanhas[k] ||= { gasto: 0, compras: 0, cliques: 0 }); campanhas[k].gasto += Number(g.gasto); campanhas[k].compras += Number(g.compras_meta) || 0; campanhas[k].cliques += Number(g.cliques_link) || 0; }
-  const fmtN = (n) => new Intl.NumberFormat('pt-BR').format(Math.round(n));
+  const linhaProj = (rot, a, b, neg = false, forte = false) => `<tr style="cursor:default"${forte ? ' class="linha-total"' : ''}><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(a))}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(b))}</td></tr>`;
 
   el.innerHTML = `
     <div class="grid kpis">
-      <div class="card kpi"><div class="rotulo">Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">Meta Ads · ${gastosMes.length ? `atualizado ${dataBR(gastosMes.map((g) => g.data).sort().pop())}` : 'sem dados no mês'}</div></div>
       <div class="card kpi"><div class="rotulo">Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket ${R(nVendas ? bruto / nVendas : 0)}</div></div>
-      <div class="card kpi"><div class="rotulo">ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)}</div></div>
-      <div class="card kpi"><div class="rotulo">Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">líquido das vendas (sem taxas e impostos) menos o investimento</div></div>
+      <div class="card kpi"><div class="rotulo">Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
+      <div class="card kpi"><div class="rotulo">ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
+      <div class="card kpi"><div class="rotulo">Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
     </div>
+
     <div class="grid cols-2 mt">
       <div class="card">
-        <div class="card-head"><div><h2>Dia a dia</h2><p class="muted">Investimento e faturamento bruto</p></div>
+        <div class="card-head"><div><h2>Resultado do mês</h2><p class="muted">${p.corrente ? `Projeção no ritmo dos primeiros ${p.passados} de ${p.total} dias` : 'Mês fechado'}</p></div></div>
+        <div class="tabela-wrap"><table class="num">
+          <thead><tr><th></th><th class="r">Até hoje</th><th class="r">${p.corrente ? 'Projeção do mês' : 'Total'}</th></tr></thead>
+          <tbody>
+            ${linhaProj('Faturamento bruto', p.real.bruto, p.proj.bruto)}
+            ${linhaProj('Gateway e impostos', p.real.custosVenda, p.proj.custosVenda, true)}
+            ${linhaProj('Anúncios (Meta Ads)', p.real.invest, p.proj.invest, true)}
+            ${linhaProj('Custos fixos e operacionais', p.real.fixos, p.proj.fixos, true)}
+            <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : ''}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : ''}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
+          </tbody></table></div>
+        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
+        <div class="tabela-wrap"><table class="num">
+          <thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Conversão</th><th class="r">Faturamento</th></tr></thead>
+          <tbody>
+            ${linhaProd('#22a447', 'TAE', tae.length, somaB(tae))}
+            ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, somaB(bump.filter((v) => !ehTAE(v))), pctOuTraco(bump.length, tae.length))}
+            ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, somaB(upsell), pctOuTraco(upsell.length, tae.length))}
+            ${Object.entries(outros).map(([k, o]) => linhaProd(/mentoria/i.test(k) ? '#8b5cf6' : '#a0a0a0', k, o.n, o.b)).join('')}
+          </tbody></table></div>
+        <p class="nota">Quando o bump vem na mesma cobrança do TAE, o valor dele já está somado na linha do TAE.</p>
+      </div>
+    </div>
+
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head"><div><h2>Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
           <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
         <div id="graf-dia"></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Funil do mês</h2><p class="muted">Do anúncio até a venda</p></div></div>
-        <div class="funil">${funil.map(([n, v], i) => { const ant = i ? funil[i - 1][1] : 0; const taxa = i && ant ? v / ant : NaN; return `
-          <div class="funil-linha"><span>${n}</span><b class="num">${fmtN(v)}</b><small class="num">${i ? (isFinite(taxa) ? pct(taxa) : '—') : ''}</small>
-          <div class="trilho"><span style="width:${funil[0][1] ? Math.max(1.5, Math.sqrt(v / funil[0][1]) * 100) : 0}%"></span></div></div>`; }).join('')}</div>
-        <p class="nota">O percentual mostra a conversão em relação à etapa anterior. "Vendas reais" vem da Pagar.me (sem contar o bump do Acesso Vitalício).</p>
-      </div>
-    </div>
-    <div class="grid cols-2 mt">
-      <div class="card">
         <div class="card-head"><h2>Por dia</h2></div>
-        <div class="tabela-wrap"><table class="num"><thead><tr><th>Dia</th><th class="r">Investimento</th><th class="r">Vendas</th><th class="r">Faturamento</th><th class="r">ROAS</th></tr></thead>
+        <div class="tabela-wrap" style="max-height:300px;overflow-y:auto"><table class="num"><thead><tr><th>Dia</th><th class="r">Investimento</th><th class="r">Vendas</th><th class="r">Faturamento</th><th class="r">ROAS</th></tr></thead>
         <tbody>${ateHoje.slice().reverse().map((x) => `<tr style="cursor:default"><td>${dataBR(x.d)}</td><td class="r">${R(x.desp)}</td><td class="r">${x.n}</td><td class="r">${R(x.rec)}</td><td class="r">${chipRoas(x.roas)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>Por campanha</h2><span class="muted">gasto do mês</span></div>
-        <div class="tabela-wrap"><table class="num"><thead><tr><th>Campanha</th><th class="r">Gasto</th><th class="r">Compras (Meta)</th><th class="r">CPA (Meta)</th></tr></thead>
-        <tbody>${Object.entries(campanhas).sort((a, b) => b[1].gasto - a[1].gasto).map(([k, c]) => `<tr style="cursor:default"><td class="desc" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(k)}">${esc(k)}</td><td class="r">${R(c.gasto)}</td><td class="r">${c.compras}</td><td class="r">${c.compras ? R(c.gasto / c.compras) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Sem dados de campanha neste mês.</td></tr>'}</tbody></table></div>
       </div>
     </div>`;
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
@@ -552,6 +613,99 @@ function viewPerformance(el) {
       <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
       <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>`,
   });
+}
+
+/* =========================================================
+   CAMPANHAS (Meta Ads)
+   ========================================================= */
+function periodoAds() {
+  const hoje = hojeStr();
+  if (S.adsPeriodo === '7d') return { ini: somaDias(hoje, -6), fim: hoje, rot: 'últimos 7 dias' };
+  if (S.adsPeriodo === 'ontem') return { ini: somaDias(hoje, -1), fim: somaDias(hoje, -1), rot: 'ontem' };
+  if (S.adsPeriodo === 'hoje') return { ini: hoje, fim: hoje, rot: 'hoje (parcial)' };
+  return { ini: inicioMes(S.mes), fim: fimMes(S.mes), rot: nomeMes(S.mes) };
+}
+function somaAds(rows) {
+  const t = { gasto: 0, impressoes: 0, cliques: 0, lpv: 0, checkouts: 0, compras: 0, valor: 0, v3: 0, tp: 0 };
+  for (const r of rows) {
+    t.gasto += Number(r.gasto) || 0; t.impressoes += r.impressoes || 0; t.cliques += r.cliques_link || 0; t.lpv += r.lpv || 0;
+    t.checkouts += r.checkouts || 0; t.compras += r.compras_meta || 0; t.valor += Number(r.valor_compras) || 0; t.v3 += r.views3s || 0; t.tp += r.thruplays || 0;
+  }
+  t.cpm = t.impressoes ? (t.gasto / t.impressoes) * 1000 : NaN;
+  t.ctr = t.impressoes ? t.cliques / t.impressoes : NaN;
+  t.cpc = t.cliques ? t.gasto / t.cliques : NaN;
+  t.hook = t.impressoes ? t.v3 / t.impressoes : NaN;
+  t.ret = t.v3 ? t.tp / t.v3 : NaN;
+  t.connect = t.cliques ? t.lpv / t.cliques : NaN;
+  t.cpa = t.compras ? t.gasto / t.compras : NaN;
+  t.roas = t.gasto ? t.valor / t.gasto : NaN;
+  return t;
+}
+const Rn = (v) => (isFinite(v) ? R(v) : '—');
+const pn = (v) => (isFinite(v) ? pct(v) : '—');
+function viewAds(el) {
+  const per = periodoAds();
+  const rows = S.ads.filter((r) => r.data >= per.ini && r.data <= per.fim);
+  const tot = somaAds(rows);
+  const vendasPer = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= per.ini && diaLocal(v.data_venda) <= per.fim);
+  const brutoReal = vendasPer.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const vendasReais = vendasPer.filter((v) => !ehBump(v)).length;
+  const roasReal = tot.gasto ? brutoReal / tot.gasto : NaN;
+  const agrupa = (chave) => {
+    const g = {};
+    for (const r of rows) { const k = r[chave] || '—'; (g[k] ||= { nome: k, campanha: r.campanha, conjunto: r.conjunto, linhas: [] }).linhas.push(r); }
+    return Object.values(g).map((x) => ({ ...x, t: somaAds(x.linhas) }));
+  };
+  const ads = agrupa('ad_id').map((a) => ({ ...a, nome: a.linhas[0].ad_nome || a.nome }));
+  const minimo = 50;
+  const ranqueados = ads.filter((a) => a.t.gasto >= minimo).sort((a, b) => (b.t.roas || 0) - (a.t.roas || 0) || b.t.compras - a.t.compras);
+  const poucos = ads.filter((a) => a.t.gasto < minimo).sort((a, b) => b.t.gasto - a.t.gasto);
+  const camps = agrupa('campanha').sort((a, b) => b.t.gasto - a.t.gasto);
+  const medalha = (i) => (i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '');
+  const linhaAd = (a, i) => `<tr style="cursor:default">
+      <td class="desc ad-nome" title="${esc(a.nome)}">${medalha(i)}${esc(a.nome)}<small>${esc(a.campanha || '')}${a.conjunto ? ' · ' + esc(a.conjunto) : ''}</small></td>
+      <td class="r">${chipRoas(a.t.roas)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${a.t.compras}</td><td class="r">${Rn(a.t.cpa)}</td>
+      <td class="r esconde-mobile">${pn(a.t.hook)}</td><td class="r esconde-mobile">${pn(a.t.ret)}</td><td class="r esconde-mobile">${pn(a.t.ctr)}</td><td class="r esconde-mobile">${Rn(a.t.cpm)}</td></tr>`;
+  const funil = [['Impressões', tot.impressoes], ['Views de 3s (gancho)', tot.v3], ['Cliques no link', tot.cliques], ['Visitas à página', tot.lpv], ['Checkouts iniciados', tot.checkouts], ['Compras (Meta)', tot.compras], ['Vendas reais (Pagar.me)', vendasReais]];
+  const ultima = S.ads.map((r) => r.atualizado_em).sort().pop();
+
+  el.innerHTML = `
+    <div class="card-head" style="margin-bottom:12px">
+      <div class="seg" id="ads-per">${[['mes', 'Mês'], ['7d', '7 dias'], ['ontem', 'Ontem'], ['hoje', 'Hoje']].map(([k, n]) => `<button type="button" data-p="${k}"${(S.adsPeriodo || 'mes') === k ? ' class="ativo"' : ''}>${n}</button>`).join('')}</div>
+      <span class="muted">${per.rot} · atualizado ${ultima ? new Date(ultima).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'} · coleta 2x por dia</span>
+    </div>
+    <div class="grid kpis">
+      <div class="card kpi"><div class="rotulo">Investimento</div><div class="valor">${R(tot.gasto)}</div><div class="det">CPM ${Rn(tot.cpm)} · CPC ${Rn(tot.cpc)}</div></div>
+      <div class="card kpi"><div class="rotulo">ROAS real</div><div class="valor">${isFinite(roasReal) ? roasReal.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roasReal)} vendas da Pagar.me</div><div class="det">ROAS no Meta: ${isFinite(tot.roas) ? tot.roas.toFixed(2).replace('.', ',') : '—'}</div></div>
+      <div class="card kpi"><div class="rotulo">CPA real</div><div class="valor">${Rn(vendasReais ? tot.gasto / vendasReais : NaN)}</div><div class="det">${vendasReais} vendas · CPA no Meta ${Rn(tot.cpa)}</div></div>
+      <div class="card kpi"><div class="rotulo">Criativos</div><div class="valor">${pn(tot.hook)}</div><div class="det">hook rate (views 3s ÷ impressões)</div><div class="det">Retenção ${pn(tot.ret)} · CTR ${pn(tot.ctr)} · Connect ${pn(tot.connect)}</div></div>
+    </div>
+
+    <div class="card mt">
+      <div class="card-head"><div><h2>Anúncios campeões</h2><p class="muted">Ranking por ROAS (Meta), só anúncios com pelo menos ${R(minimo)} de gasto no período</p></div></div>
+      <div class="tabela-wrap"><table class="num">
+        <thead><tr><th>Anúncio</th><th class="r">ROAS</th><th class="r">Gasto</th><th class="r">Compras</th><th class="r">CPA</th><th class="r esconde-mobile">Hook</th><th class="r esconde-mobile">Retenção</th><th class="r esconde-mobile">CTR</th><th class="r esconde-mobile">CPM</th></tr></thead>
+        <tbody>${ranqueados.map(linhaAd).join('') || '<tr><td colspan="9" class="vazio">Sem anúncios com gasto suficiente no período.</td></tr>'}
+        ${poucos.length ? `<tr style="cursor:default"><td colspan="9" class="grupo-sub">Pouco gasto ainda (menos de ${R(minimo)})</td></tr>${poucos.map((a) => linhaAd(a, 99)).join('')}` : ''}</tbody>
+      </table></div>
+      <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ROAS e compras por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.</p>
+    </div>
+
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head"><h2>Por campanha</h2></div>
+        <div class="tabela-wrap"><table class="num"><thead><tr><th>Campanha</th><th class="r">Gasto</th><th class="r">ROAS</th><th class="r">Compras</th><th class="r">CPA</th><th class="r esconde-mobile">CTR</th></tr></thead>
+        <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Funil</h2><p class="muted">Do anúncio até a venda</p></div></div>
+        <div class="funil">${funil.map(([n, v], i) => { const ant = i ? funil[i - 1][1] : 0; return `
+          <div class="funil-linha"><span>${n}</span><b class="num">${fmtN(v)}</b><small class="num">${i ? pctOuTraco(v, ant) : ''}</small>
+          <div class="trilho"><span style="width:${funil[0][1] ? Math.max(1.5, Math.sqrt(v / funil[0][1]) * 100) : 0}%"></span></div></div>`; }).join('')}</div>
+        <p class="nota">O percentual mostra a conversão em relação à etapa anterior.</p>
+      </div>
+    </div>`;
+  el.querySelectorAll('#ads-per button').forEach((b) => b.onclick = () => { S.adsPeriodo = b.dataset.p; render(); });
 }
 
 /* =========================================================
