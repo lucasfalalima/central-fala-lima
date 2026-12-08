@@ -133,7 +133,7 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
