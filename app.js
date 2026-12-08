@@ -699,6 +699,7 @@ function viewPerformance(el) {
       <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
       <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor ${lucro < 0 ? 'neg' : lucro > 0 ? 'pos' : ''}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
     </div>
+    ${blocoEquilibrio(p, nVendas)}
 
     <div class="grid cols-2 mt">
       <div class="card">
@@ -728,8 +729,6 @@ function viewPerformance(el) {
         <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha.</p>
       </div>
     </div>
-
-    ${blocoEquilibrio(p, nVendas)}
 
     <div class="card mt">
       <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
