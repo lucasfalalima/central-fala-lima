@@ -455,6 +455,8 @@ function blocoRegimes(mes) {
   const cb = catById();
   const sinal = (v) => `${v < 0 ? '−' : ''}${R(Math.abs(v))}`;
   const cls = (v) => (v < 0 ? 'neg' : v > 0 ? 'pos' : '');
+  const cTraf = catNome('Tráfego pago');
+  const trafego = rc.porCat[cTraf] || 0;
   const anuais = anuaisDoMes(mes);
   const somaAnuais = anuais.reduce((t, a) => t + a.v, 0);
   const cartaoMes = S.lanc.filter((l) => l.tipo === 'despesa' && l.forma === CARTAO && mesDe(l.competencia) === mes && !l.rateio_meses).reduce((t, l) => t + Number(l.valor), 0);
@@ -475,7 +477,8 @@ function blocoRegimes(mes) {
       ${col('📒', 'Competência', 'A empresa deu lucro neste mês? Conta o que o mês gerou e consumiu, pago ou não.', [
         ['Vendas e receitas', rc.bruta], ...(rc.deducoes ? [['Reembolsos', rc.deducoes, true]] : []),
         ['Gateway e impostos das vendas', rc.taxasVenda + rc.impostosVenda, true],
-        ['Despesas do mês', rc.despesas - rc.taxasVenda - rc.impostosVenda, true],
+        ['Anúncios (Meta Ads)', trafego, true],
+        ['Custos fixos e operacionais', rc.despesas - rc.taxasVenda - rc.impostosVenda - trafego, true],
       ], rc.resultado, 'Resultado do mês')}
       ${col('💵', 'Caixa', 'Quanto dinheiro entrou e saiu da conta neste mês? Conta só o que foi pago ou recebido.', [
         ['Entradas na conta', rx.bruta], ...(rx.deducoes ? [['Reembolsos pagos', rx.deducoes, true]] : []),
