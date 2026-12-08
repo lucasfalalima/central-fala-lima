@@ -56,7 +56,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [],
+  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [],
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -134,7 +134,7 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas, recebiveis, gastos] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
@@ -142,8 +142,9 @@ async function carregar() {
       buscarTudo('vendas', 'data_venda'),
       buscarTudo('recebiveis', 'data_pagamento'),
       buscarTudo('gastos_ads', 'data'),
+      buscarTudo('notas', 'emissao'),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas });
     render();
   } catch (e) {
     console.error(e);
@@ -572,16 +573,34 @@ function bolinhasVenda(v) {
   }).join('');
 }
 
+// Nota fiscal da venda: casa pelo código do pedido (OnProfit) e, se não achar, por e-mail + valor
+function notaDaVenda(v) {
+  const ok = (n) => n.status === 'Autorizada';
+  if (v.codigo) { const n = S.notas.find((x) => x.external_id === v.codigo && ok(x)); if (n) return n; }
+  const t = new Date(v.data_venda).getTime();
+  return S.notas.find((x) => ok(x) && x.cliente_email && v.cliente_email && x.cliente_email.toLowerCase() === v.cliente_email.toLowerCase()
+    && Math.abs(Number(x.valor) - Number(v.valor_bruto)) < 1 && Math.abs(new Date(x.emissao).getTime() - t) < 5 * 86400000) || null;
+}
+function chipNota(v) {
+  if (v.status !== 'paid') return '';
+  const n = notaDaVenda(v);
+  if (n) return `<span class="chip ok chip-nota" title="${n.tipo === 'nfse' ? 'NFS-e' : 'NF-e'} nº ${esc(n.numero || '')}">✓ NF</span>`;
+  const horas = (Date.now() - new Date(v.data_venda).getTime()) / 3600000;
+  return horas > 48 ? '<span class="chip warn chip-nota" title="Venda há mais de 2 dias sem nota fiscal autorizada">! Sem nota</span>' : '<span class="chip neutro chip-nota" title="Aguardando emissão">○ Nota</span>';
+}
+
 function viewVendas(el) {
   const cb = catById();
   const qv = S.buscaVenda.trim().toLowerCase();
   const casa = (v) => `${v.cliente_nome || ''} ${v.cliente_email || ''} ${v.produto || ''}`.toLowerCase().includes(qv);
-  const lista = qv ? S.vendas.filter(casa).sort((a, b) => b.data_venda.localeCompare(a.data_venda)) : null;
+  let lista = qv ? S.vendas.filter(casa).sort((a, b) => b.data_venda.localeCompare(a.data_venda)) : null;
   const vs = S.vendas.filter((v) => mesVenda(v) === S.mes).sort((a, b) => b.data_venda.localeCompare(a.data_venda));
   const pagas = vs.filter((v) => v.status === 'paid');
   const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
   const bruto = soma((v) => Number(v.valor_bruto)), gw = soma((v) => Number(v.taxa_gateway)), ant = soma((v) => Number(v.taxa_antecipacao)), imp = soma(impostoVenda);
   const liq = bruto - gw - ant - imp;
+  const semNota = S.notas.length ? pagas.filter((v) => !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : [];
+  const comNota = S.notas.length ? pagas.filter((v) => notaDaVenda(v)).length : 0;
   const estim = pagas.some((v) => v.antecipacao_estimada);
   const porProd = {};
   for (const v of pagas) { const k = v.categoria_id || 'x'; (porProd[k] ||= { n: 0, b: 0, c: 0, i: 0 }); porProd[k].n++; porProd[k].b += Number(v.valor_bruto); porProd[k].c += custoVenda(v); porProd[k].i += impostoVenda(v); }
@@ -595,6 +614,7 @@ function viewVendas(el) {
       <div class="card kpi"><div class="rotulo">Gateway + antecipação</div><div class="valor">${R(gw + ant)}</div><div class="det">${pct(bruto ? (gw + ant) / bruto : NaN)} do bruto${estim ? ' · antecipação estimada até o dia 1' : ''}</div><div class="det">Impostos (11,33%): ${R(imp)}</div></div>
       <div class="card kpi"><div class="rotulo">Líquido das vendas</div><div class="valor">${R(liq)}</div><div class="det">${pct(bruto ? liq / bruto : NaN)} do bruto, depois de taxas e impostos</div></div>
     </div>
+    ${S.notas.length ? `<div class="card mt nota-resumo ${semNota.length ? 'alerta-nota' : ''}"><b>Notas fiscais do mês:</b> ${comNota} de ${pagas.length} vendas com nota autorizada${semNota.length ? ` · <span class="chip warn">! ${semNota.length} venda(s) há mais de 2 dias sem nota</span> <button type="button" class="btn btn-sm" id="ver-sem-nota">Ver quais</button>` : ' · <span class="chip ok">✓ tudo em dia</span>'}</div>` : ''}
     <div class="card mt">
       <div class="card-head"><h2>Por produto</h2></div>
       <div class="tabela-wrap"><table class="num"><thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Bruto</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Líquido</th></tr></thead>
@@ -607,9 +627,9 @@ function viewVendas(el) {
       <div class="legenda-bolinhas">${bolinha('#22a447', 'TAE')} TAE ${bolinha('#f2b705', 'Acesso Vitalício')} Acesso Vitalício ${bolinha('#2f7de1', 'Upsell Raio-X')} Upsell Raio-X ${bolinha('#8b5cf6', 'Mentoria')} Mentoria ${bolinha('#a0a0a0', 'Outros')} Outros ${bolinha('#e5484d', 'Reembolso')} Reembolso / chargeback</div>
       <div class="tabela-wrap"><table>
         <thead><tr><th>Data</th><th>Produto e comprador</th><th class="esconde-mobile">E-mail</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
-        <tbody>${(lista || vs).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
+        <tbody>${(S.filtroSemNota ? (lista || vs).filter((v) => v.status === 'paid' && !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : (lista || vs)).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
           <td class="num">${qv ? dataBRc(diaLocal(v.data_venda)) : dataBR(diaLocal(v.data_venda))}<small class="muted" style="display:block;font-size:11px">${new Date(v.data_venda).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small></td>
-          <td class="desc"><span class="bolinhas">${bolinhasVenda(v)}</span>${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)}<small class="recuo">${esc(v.cliente_nome || '—')}</small></td>
+          <td class="desc"><span class="bolinhas">${bolinhasVenda(v)}</span>${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)} ${S.notas.length ? chipNota(v) : ''}<small class="recuo">${esc(v.cliente_nome || '—')}</small></td>
           <td class="esconde-mobile email">${v.cliente_email ? `<button type="button" class="copiar" data-copiar="${esc(v.cliente_email)}" title="Clique para copiar">${esc(v.cliente_email)}</button>` : '—'}</td>
           <td class="esconde-mobile" style="white-space:nowrap">${meio(v)}</td>
           <td class="r num">${R(v.valor_bruto)}</td>
@@ -625,6 +645,8 @@ function viewVendas(el) {
     catch { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
     toast(`E-mail copiado: ${txt}`);
   });
+  const vsn = el.querySelector('#ver-sem-nota');
+  if (vsn) vsn.onclick = () => { S.filtroSemNota = !S.filtroSemNota; render(); };
   const b$ = el.querySelector('#busca-venda');
   b$.oninput = () => { S.buscaVenda = b$.value; const pos = b$.selectionStart; render(); const n = document.getElementById('busca-venda'); n.focus(); n.setSelectionRange(pos, pos); };
 }
