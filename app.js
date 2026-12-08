@@ -377,7 +377,7 @@ function viewGeral(el) {
       <div class="card kpi"><div class="rotulo">Despesas</div><div class="valor">${R(r.despesas)}</div>
         <div class="det">${delta(r.despesas, ant.despesas, false)}</div>
         <div class="det">Fixas ${R(r.fixas)} · variáveis ${R(r.variaveis)}</div></div>
-      <div class="card kpi"><div class="rotulo">Resultado</div><div class="valor">${r.resultado < 0 ? '−' : ''}${R(Math.abs(r.resultado))}</div>
+      <div class="card kpi"><div class="rotulo">Resultado</div><div class="valor ${r.resultado < 0 ? 'neg' : r.resultado > 0 ? 'pos' : ''}">${r.resultado < 0 ? '−' : ''}${R(Math.abs(r.resultado))}</div>
         <div class="det">${delta(r.resultado, ant.resultado, true)}</div></div>
       <div class="card kpi"><div class="rotulo">Margem</div><div class="valor">${pct(r.margem)}</div>
         <div class="det">Resultado ÷ receita líquida</div>
@@ -583,7 +583,7 @@ function viewPerformance(el) {
       <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
       <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
       <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
-      <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
+      <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor ${lucro < 0 ? 'neg' : lucro > 0 ? 'pos' : ''}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
     </div>
 
     <div class="grid cols-2 mt">
@@ -597,7 +597,7 @@ function viewPerformance(el) {
             ${linhaProj('Impostos (11,33%)', p.real.impostos, p.proj.impostos, true)}
             ${linhaProj('Anúncios (Meta Ads)', p.real.invest, p.proj.invest, true)}
             ${linhaProj('Custos fixos e operacionais', p.real.fixos, p.proj.fixos, true)}
-            <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : ''}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : ''}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
+            <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : 'pos'}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : 'pos'}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
           </tbody></table></div>
         <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro.</p>
       </div>
@@ -631,7 +631,7 @@ function viewPerformance(el) {
           <td class="r">${chipRoas(x.invest ? x.bruto / x.invest : NaN)}</td><td class="r">${Rn(x.n && x.invest ? x.invest / x.n : NaN)}</td>
           <td class="r">${pctOuTraco(x.bump, x.tae)}</td><td class="r">${pctOuTraco(x.upsell, x.tae)}</td>
           <td class="r">−${R(x.gateway)}</td><td class="r">−${R(x.impostos)}</td><td class="r">${x.fixos ? '−' + R(x.fixos) : '—'}</td>
-          <td class="r ${x.resultado < 0 ? 'neg' : ''}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
+          <td class="r ${!x.fixos ? '' : x.resultado < 0 ? 'neg' : 'pos'}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
           <td class="r">${x.fixos && x.bruto ? pct(x.resultado / x.bruto) : '—'}</td></tr>`).join('')}</tbody>
       </table></div>
       <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
