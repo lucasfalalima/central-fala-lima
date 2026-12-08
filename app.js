@@ -480,9 +480,17 @@ function escalaPasso(max) {
 const diasDoMes = (m) => { const out = []; for (let d = inicioMes(m); d <= fimMes(m); d = somaDias(d, 1)) out.push(d); return out; };
 const fmtN = (n) => new Intl.NumberFormat('pt-BR').format(Math.round(n || 0));
 const pctOuTraco = (a, b) => (b ? pct(a / b) : '—');
-const ehTAE = (v) => /treino de aumento/i.test(v.produto || '');
-const temBump = (v) => /acesso vital/i.test(v.produto || '');
-const temUpsell = (v) => /raio[- ]?x/i.test(v.produto || '');
+// Cada venda é quebrada nos itens do pedido (TAE, bump, upsell), com o valor pago rateado pelo preço de cada item
+const classeItem = (d) => (/acesso vital/i.test(d) ? 'bump' : /raio[- ]?x/i.test(d) ? 'upsell' : /treino de aumento|\btae\b/i.test(d) ? 'tae' : 'outro');
+function partesVenda(v) {
+  const itens = Array.isArray(v.itens) && v.itens.length ? v.itens : (v.produto || '').split(' + ').map((d) => ({ d, v: 1 }));
+  const soma = itens.reduce((t, i) => t + (Number(i.v) || 0), 0) || 1;
+  return itens.map((i) => ({ tipo: classeItem(i.d || ''), nome: i.d, valor: Number(v.valor_bruto) * (Number(i.v) || 0) / soma }));
+}
+const ehTAE = (v) => partesVenda(v).some((p) => p.tipo === 'tae');
+const temBump = (v) => partesVenda(v).some((p) => p.tipo === 'bump');
+const temUpsell = (v) => partesVenda(v).some((p) => p.tipo === 'upsell');
+const valorDe = (vs, tipo) => vs.reduce((t, v) => t + partesVenda(v).filter((p) => p.tipo === tipo).reduce((a, p) => a + p.valor, 0), 0);
 
 // Projeção do mês: realizado até hoje + ritmo diário dos dias já passados
 function projecaoMes(m) {
@@ -493,7 +501,9 @@ function projecaoMes(m) {
   const fator = passados ? total / passados : 0;
   const vs = vendasDoMes(m);
   const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
-  const custosVenda = vs.reduce((t, v) => t + custoVenda(v) + impostoVenda(v), 0);
+  const gateway = vs.reduce((t, v) => t + custoVenda(v), 0);
+  const impostos = vs.reduce((t, v) => t + impostoVenda(v), 0);
+  const custosVenda = gateway + impostos;
   const invest = S.gastos.filter((g) => g.data.slice(0, 7) === m).reduce((t, g) => t + Number(g.gasto), 0);
   // Custos fixos e operacionais: despesas do mês (competência), sem tráfego e sem impostos/taxas calculados das vendas
   const cb = catById();
@@ -506,9 +516,9 @@ function projecaoMes(m) {
     fixos += Number(l.valor);
     fixosPorCat[c?.nome || 'Outros'] = (fixosPorCat[c?.nome || 'Outros'] || 0) + Number(l.valor);
   }
-  const real = { bruto, custosVenda, invest, fixos, resultado: bruto - custosVenda - invest - fixos };
+  const real = { bruto, gateway, impostos, custosVenda, invest, fixos, resultado: bruto - custosVenda - invest - fixos };
   const proj = corrente
-    ? { bruto: bruto * fator, custosVenda: custosVenda * fator, invest: invest * fator, fixos, resultado: 0 }
+    ? { bruto: bruto * fator, gateway: gateway * fator, impostos: impostos * fator, custosVenda: custosVenda * fator, invest: invest * fator, fixos, resultado: 0 }
     : { ...real };
   proj.resultado = proj.bruto - proj.custosVenda - proj.invest - proj.fixos;
   return { real, proj, passados, total, corrente, fixosPorCat };
@@ -555,24 +565,36 @@ function viewPerformance(el) {
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
   });
   const ateHoje = porDia.filter((x) => x.d <= hojeStr());
+  const primeiroMes = [...S.vendas.map(mesVenda), ...S.gastos.map((g) => g.data.slice(0, 7))].sort()[0] || mesDe(hojeStr());
+  const mesesHist = [];
+  for (let mm = mesDe(hojeStr()); mm >= primeiroMes; mm = somaMes(mm, -1)) {
+    const vs = vendasDoMes(mm);
+    const pm = projecaoMes(mm);
+    const trafLanc = S.lanc.filter((l) => l.tipo === 'despesa' && mesDe(l.competencia) === mm && catById()[l.categoria_id]?.nome === 'Tráfego pago').reduce((t, l) => t + Number(l.valor), 0);
+    const invest = pm.real.invest || trafLanc;
+    const r = { m: mm, parcial: mm === mesDe(hojeStr()), invest, bruto: pm.real.bruto, n: vs.filter((v) => !ehBump(v)).length, tae: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length, gateway: pm.real.gateway, impostos: pm.real.impostos, fixos: pm.real.fixos };
+    r.resultado = r.bruto - r.gateway - r.impostos - r.invest - r.fixos;
+    mesesHist.push(r);
+  }
   const linhaProj = (rot, a, b, neg = false, forte = false) => `<tr style="cursor:default"${forte ? ' class="linha-total"' : ''}><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(a))}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(b))}</td></tr>`;
 
   el.innerHTML = `
     <div class="grid kpis">
-      <div class="card kpi"><div class="rotulo">Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket ${R(nVendas ? bruto / nVendas : 0)}</div></div>
-      <div class="card kpi"><div class="rotulo">Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
-      <div class="card kpi"><div class="rotulo">ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
-      <div class="card kpi"><div class="rotulo">Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
+      <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
+      <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
+      <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
     </div>
 
     <div class="grid cols-2 mt">
       <div class="card">
-        <div class="card-head"><div><h2>Resultado do mês</h2><p class="muted">${p.corrente ? `Projeção no ritmo dos primeiros ${p.passados} de ${p.total} dias` : 'Mês fechado'}</p></div></div>
+        <div class="card-head"><div><h2>📊 Resultado do mês</h2><p class="muted">${p.corrente ? `Projeção no ritmo dos primeiros ${p.passados} de ${p.total} dias` : 'Mês fechado'}</p></div></div>
         <div class="tabela-wrap"><table class="num">
           <thead><tr><th></th><th class="r">Até hoje</th><th class="r">${p.corrente ? 'Projeção do mês' : 'Total'}</th></tr></thead>
           <tbody>
             ${linhaProj('Faturamento bruto', p.real.bruto, p.proj.bruto)}
-            ${linhaProj('Gateway e impostos', p.real.custosVenda, p.proj.custosVenda, true)}
+            ${linhaProj('Gateway (Pagar.me)', p.real.gateway, p.proj.gateway, true)}
+            ${linhaProj('Impostos (11,33%)', p.real.impostos, p.proj.impostos, true)}
             ${linhaProj('Anúncios (Meta Ads)', p.real.invest, p.proj.invest, true)}
             ${linhaProj('Custos fixos e operacionais', p.real.fixos, p.proj.fixos, true)}
             <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : ''}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : ''}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
@@ -580,31 +602,41 @@ function viewPerformance(el) {
         <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro.</p>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
+        <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
         <div class="tabela-wrap"><table class="num">
           <thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Conversão</th><th class="r">Faturamento</th></tr></thead>
           <tbody>
-            ${linhaProd('#22a447', 'TAE', tae.length, somaB(tae))}
-            ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, somaB(bump.filter((v) => !ehTAE(v))), pctOuTraco(bump.length, tae.length))}
-            ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, somaB(upsell), pctOuTraco(upsell.length, tae.length))}
+            ${linhaProd('#22a447', 'TAE', tae.length, valorDe(vendasMes, 'tae'))}
+            ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, valorDe(vendasMes, 'bump'), pctOuTraco(bump.length, tae.length))}
+            ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, valorDe(vendasMes, 'upsell'), pctOuTraco(upsell.length, tae.length))}
             ${Object.entries(outros).map(([k, o]) => linhaProd(/mentoria/i.test(k) ? '#8b5cf6' : '#a0a0a0', k, o.n, o.b)).join('')}
           </tbody></table></div>
-        <p class="nota">Quando o bump vem na mesma cobrança do TAE, o valor dele já está somado na linha do TAE.</p>
+        <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha.</p>
       </div>
     </div>
 
-    <div class="grid cols-2 mt">
-      <div class="card">
-        <div class="card-head"><div><h2>Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
-          <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
-        <div id="graf-dia"></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>Por dia</h2></div>
-        <div class="tabela-wrap" style="max-height:300px;overflow-y:auto"><table class="num"><thead><tr><th>Dia</th><th class="r">Investimento</th><th class="r">Vendas</th><th class="r">Faturamento</th><th class="r">ROAS</th></tr></thead>
-        <tbody>${ateHoje.slice().reverse().map((x) => `<tr style="cursor:default"><td>${dataBR(x.d)}</td><td class="r">${R(x.desp)}</td><td class="r">${x.n}</td><td class="r">${R(x.rec)}</td><td class="r">${chipRoas(x.roas)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
-      </div>
+    <div class="card mt">
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
+        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
+      <div id="graf-dia"></div>
+    </div>
+
+    <div class="card mt">
+      <div class="card-head"><div><h2>🗓️ Mês a mês</h2><p class="muted">Desempenho e resultado de cada mês</p></div></div>
+      <div class="tabela-wrap"><table class="num tabela-meses">
+        <thead><tr><th>Mês</th><th class="r">Investimento</th><th class="r">Faturamento</th><th class="r">Vendas</th><th class="r">Ticket médio</th><th class="r">ROAS</th><th class="r">CPA</th><th class="r">Bump</th><th class="r">Upsell</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Custos fixos</th><th class="r">Resultado</th><th class="r">Margem</th></tr></thead>
+        <tbody>${mesesHist.map((x) => `<tr style="cursor:pointer" data-mes-hist="${x.m}"${x.m === m ? ' class="mes-atual"' : ''}>
+          <td>${nomeMesC(x.m)}${x.parcial ? ' <span class="muted">(parcial)</span>' : ''}</td>
+          <td class="r">${R(x.invest)}</td><td class="r">${R(x.bruto)}</td><td class="r">${x.n}</td><td class="r">${Rn(x.n ? x.bruto / x.n : NaN)}</td>
+          <td class="r">${chipRoas(x.invest ? x.bruto / x.invest : NaN)}</td><td class="r">${Rn(x.n && x.invest ? x.invest / x.n : NaN)}</td>
+          <td class="r">${pctOuTraco(x.bump, x.tae)}</td><td class="r">${pctOuTraco(x.upsell, x.tae)}</td>
+          <td class="r">−${R(x.gateway)}</td><td class="r">−${R(x.impostos)}</td><td class="r">${x.fixos ? '−' + R(x.fixos) : '—'}</td>
+          <td class="r ${x.resultado < 0 ? 'neg' : ''}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
+          <td class="r">${x.fixos && x.bruto ? pct(x.resultado / x.bruto) : '—'}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
     </div>`;
+  el.querySelectorAll('[data-mes-hist]').forEach((tr) => tr.onclick = () => { S.mes = tr.dataset.mesHist; render(); window.scrollTo(0, 0); });
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
     aria: 'Investimento e faturamento por dia', cada: 5, semClique: true,
     rotulo: (x) => x.d.slice(8, 10),
