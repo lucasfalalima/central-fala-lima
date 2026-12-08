@@ -21,11 +21,23 @@
     </form>
   </section>
 
+  <!-- VERIFICAÇÃO EM DUAS ETAPAS -->
+  <section id="mfa" class="login hidden">
+    <form id="mfa-form" class="login-card" autocomplete="off">
+      <div class="brand brand-lg"><span class="logo">FL</span><div><strong>Verificação em duas etapas</strong><small>Abra o app autenticador no celular</small></div></div>
+      <label>Código de 6 dígitos<input name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required class="mfa-codigo"></label>
+      <button class="btn btn-primary btn-block" type="submit">Confirmar</button>
+      <p id="mfa-erro" class="erro" role="alert"></p>
+      <button class="btn btn-block" type="button" id="mfa-sair">Sair</button>
+    </form>
+  </section>
+
   <!-- APP -->
   <div id="app" class="app hidden">
     <aside class="sidebar">
       <div class="brand"><span class="logo">FL</span><div><strong>Central</strong><small>Fala Lima</small></div></div>
       <nav id="nav"></nav>
+      <button id="seguranca" class="nav-item nav-sair" type="button">🔒 Segurança</button>
       <button id="sair" class="nav-item nav-sair" type="button">Sair</button>
     </aside>
 
@@ -42,8 +54,8 @@
             <button type="button" class="icon-btn" data-mes="1" aria-label="Próximo mês">›</button>
           </div>
           <div id="regime" class="seg" role="group" aria-label="Regime">
-            <button type="button" data-regime="competencia">Competência</button>
-            <button type="button" data-regime="caixa">Caixa</button>
+            <button type="button" data-regime="competencia" title="O que pertence ao mês, pago ou não">📒 Competência</button>
+            <button type="button" data-regime="caixa" title="O que entrou e saiu da conta">💵 Caixa</button>
           </div>
           <button id="novo" class="btn btn-primary" type="button">+ Lançar</button>
         </div>

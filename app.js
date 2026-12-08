@@ -83,12 +83,14 @@ const ICON = {
   proj: ic('<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>'),
   cats: ic('<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>'),
   funil: ic('<path d="M3 4h18l-7 9v6l-4 2v-8z"/>'),
+  sim: ic('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'),
 };
 const VIEWS = [
   { id: 'geral', nome: 'Visão geral', icon: 'geral' },
   { id: 'fin', nome: 'Financeiro', icon: 'fin' },
   { id: 'vendas', nome: 'Vendas', icon: 'vendas' },
   { id: 'ads', nome: 'Campanhas', icon: 'ads' },
+  { id: 'sim', nome: 'Simulador', icon: 'sim' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
   { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
@@ -187,6 +189,24 @@ const ultimoDiaUtil = (m) => { let d = somaDias(inicioMes(somaMes(m, 1)), -1); w
 const diaUtilAte = (d) => { while (!ehUtil(d)) d = somaDias(d, -1); return d; };
 const temRef = (ref) => S.lanc.some((l) => l.ref_externa === ref);
 
+// ---------- Despesas anuais divididas na competência ----------
+const INICIO_CENTRAL = '2026-12'; // primeiro mês com as despesas lançadas na Central
+// Partes de um lançamento na competência. Uma anual (rateio_meses = 12) vira 12 parcelas a partir do mês da cobrança.
+// Antes da primeira renovação lançada, o ciclo em curso (pago antes da Central existir) é estimado com o mesmo valor.
+function partesComp(l) {
+  const m0 = mesDe(l.competencia), n = Number(l.rateio_meses) || 0;
+  if (n < 2 || l.tipo !== 'despesa') return [{ m: m0, v: Number(l.valor) }];
+  const v = Number(l.valor) / n, out = [];
+  for (let k = 0; k < n; k++) out.push({ m: somaMes(m0, k), v });
+  const temAnterior = S.lanc.some((x) => x !== l && x.rateio_meses && x.descricao === l.descricao && x.competencia < l.competencia);
+  if (!temAnterior) for (let k = 1; k <= n; k++) { const m = somaMes(m0, -k); if (m < INICIO_CENTRAL) break; out.push({ m, v, estimado: true }); }
+  return out;
+}
+const valorComp = (l, mes) => partesComp(l).reduce((t, p) => t + (p.m === mes ? p.v : 0), 0);
+// Anuais que pesam no mês (para a lista no Financeiro)
+const anuaisDoMes = (mes) => S.lanc.filter((l) => l.rateio_meses > 1 && l.tipo === 'despesa')
+  .map((l) => ({ l, v: valorComp(l, mes), est: partesComp(l).some((p) => p.m === mes && p.estimado) })).filter((x) => x.v > 0);
+
 // Itens previstos calculados a partir das vendas (somem quando o valor real é registrado)
 function previstos() {
   const hoje = hojeStr();
@@ -238,9 +258,9 @@ function resumo(mes, regime = S.regime) {
     }
   }
   for (const l of S.lanc) {
-    if (mesNoRegime(l, regime) !== mes) continue;
-    if (regime !== 'caixa' && soCaixa(l)) continue;
-    const v = Number(l.valor);
+    let v;
+    if (regime === 'caixa') { if (mesNoRegime(l, 'caixa') !== mes) continue; v = Number(l.valor); }
+    else { if (soCaixa(l)) continue; v = valorComp(l, mes); if (!v) continue; }
     const c = cb[l.categoria_id];
     if (l.tipo === 'receita') {
       r.bruta += v;
@@ -318,6 +338,7 @@ function render() {
   const sub = {
     geral: 'Faturamento, investimento, vendas por produto e o resultado projetado do mês.',
     ads: 'Desempenho do Meta Ads por campanha e por anúncio.',
+    sim: 'Teste cenários antes de decidir: verba, custo por venda, bump, upsell e pró-labore.',
     fin: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
     vendas: 'Cada venda com o custo do gateway e dos impostos. Sincroniza com a Pagar.me 2x por dia.',
@@ -328,7 +349,7 @@ function render() {
   };
   document.getElementById('subtitulo').textContent = sub[S.view];
   const el = document.getElementById('view');
-  ({ geral: viewPerformance, fin: viewGeral, vendas: viewVendas, ads: viewAds, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
+  ({ geral: viewPerformance, sim: viewSim, fin: viewGeral, vendas: viewVendas, ads: viewAds, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
 }
 
 /* =========================================================
@@ -368,8 +389,9 @@ function viewGeral(el) {
       </div>
     </div>` : '';
 
-  el.innerHTML = `${caixaHtml}
-    <div class="grid kpis${S.contas.length ? ' mt' : ''}">
+  el.innerHTML = `${blocoRegimes(S.mes)}${caixaHtml ? `<div class="mt">${caixaHtml}</div>` : ''}
+    <div class="regime-aviso mt">Os números abaixo estão em <b>${S.regime === 'caixa' ? '💵 Caixa' : '📒 Competência'}</b>. Troque no seletor do topo da página.</div>
+    <div class="grid kpis mt">
       <div class="card kpi"><div class="rotulo">Receita líquida</div><div class="valor">${R(r.liquida)}</div>
         <div class="det">${delta(r.liquida, ant.liquida, true)}</div>
         ${r.nVendas ? `<div class="det">${r.nVendas} vendas · bruto ${R(r.bruta)}</div>` : ''}
@@ -413,6 +435,7 @@ function viewGeral(el) {
 
   el.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { S.pagarAba = b.dataset.aba || 'despesa'; irPara(b.dataset.ir); });
   const aj = el.querySelector('#ajustar-saldo'); if (aj) aj.onclick = modalSaldo;
+  el.querySelectorAll('[data-lanc-anual]').forEach((tr) => tr.onclick = () => modalLanc(S.lanc.find((l) => l.id === tr.dataset.lancAnual)));
   el.querySelector('#tog-tab').onclick = () => { S.mostrarTabela = !S.mostrarTabela; render(); };
 
   const meses = Array.from({ length: 12 }, (_, i) => somaMes(S.mes, i - 11));
@@ -424,6 +447,48 @@ function viewGeral(el) {
   } else {
     graficoBarras(alvo, serie);
   }
+}
+
+// Competência × Caixa lado a lado, com o que explica a diferença
+function blocoRegimes(mes) {
+  const rc = resumo(mes, 'competencia'), rx = resumo(mes, 'caixa');
+  const cb = catById();
+  const sinal = (v) => `${v < 0 ? '−' : ''}${R(Math.abs(v))}`;
+  const cls = (v) => (v < 0 ? 'neg' : v > 0 ? 'pos' : '');
+  const anuais = anuaisDoMes(mes);
+  const somaAnuais = anuais.reduce((t, a) => t + a.v, 0);
+  const cartaoMes = S.lanc.filter((l) => l.tipo === 'despesa' && l.forma === CARTAO && mesDe(l.competencia) === mes && !l.rateio_meses).reduce((t, l) => t + Number(l.valor), 0);
+  const vendasMes = rc.nVendas ? vendasDoMes(mes).reduce((t, v) => t + Number(v.valor_bruto), 0) : 0;
+  const motivos = [];
+  if (vendasMes) motivos.push(`<li><b>Vendas de ${nomeMesC(mes)} (${Rk(vendasMes)})</b> contam no resultado na data da venda, mas a Pagar.me só repassa para a Inter no 1º dia útil do mês seguinte.</li>`);
+  if (cartaoMes) motivos.push(`<li><b>Despesas no cartão (${Rk(cartaoMes)})</b> pertencem a ${nomeMesC(mes)}, mas só saem da conta quando a fatura é paga, no dia ${DIA_FATURA} do mês seguinte.</li>`);
+  if (somaAnuais) motivos.push(`<li><b>Assinaturas anuais (${R(somaAnuais)} por mês)</b> entram no resultado em 12 partes iguais, mas saem do caixa de uma vez, no mês da renovação.</li>`);
+  const col = (icone, titulo, desc, linhas, total, rotTotal) => `
+    <div class="regime-col">
+      <div class="regime-tit"><span class="regime-ic">${icone}</span><div><b>${titulo}</b><small>${desc}</small></div></div>
+      <table class="num regime-tab"><tbody>${linhas.map(([n, v, neg]) => `<tr><td>${n}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(v))}</td></tr>`).join('')}
+        <tr class="linha-total"><td>${rotTotal}</td><td class="r ${cls(total)}"><b>${sinal(total)}</b></td></tr></tbody></table>
+    </div>`;
+  return `<div class="card regimes">
+    <div class="card-head"><div><h2>📒 Competência × 💵 Caixa · ${nomeMes(mes)}</h2><p class="muted">Duas formas de olhar o mesmo mês. As duas estão certas; respondem perguntas diferentes.</p></div></div>
+    <div class="regime-grid">
+      ${col('📒', 'Competência', 'A empresa deu lucro neste mês? Conta o que o mês gerou e consumiu, pago ou não.', [
+        ['Vendas e receitas', rc.bruta], ...(rc.deducoes ? [['Reembolsos', rc.deducoes, true]] : []),
+        ['Gateway e impostos das vendas', rc.taxasVenda + rc.impostosVenda, true],
+        ['Despesas do mês', rc.despesas - rc.taxasVenda - rc.impostosVenda, true],
+      ], rc.resultado, 'Resultado do mês')}
+      ${col('💵', 'Caixa', 'Quanto dinheiro entrou e saiu da conta neste mês? Conta só o que foi pago ou recebido.', [
+        ['Entradas na conta', rx.bruta], ...(rx.deducoes ? [['Reembolsos pagos', rx.deducoes, true]] : []),
+        ['Saídas da conta', rx.despesas, true],
+      ], rx.resultado, 'Sobra ou falta de dinheiro')}
+    </div>
+    ${motivos.length ? `<div class="regime-dif"><b>Por que os dois são diferentes</b><ul>${motivos.join('')}</ul></div>` : ''}
+    ${anuais.length ? `<details class="regime-anuais"><summary>🗓️ Assinaturas anuais divididas neste mês · ${R(somaAnuais)}</summary>
+      <table class="num"><thead><tr><th>Assinatura</th><th class="r">Valor anual</th><th>Próxima cobrança</th><th class="r">Parte do mês</th></tr></thead><tbody>
+      ${anuais.sort((a, b) => b.v - a.v).map((a) => `<tr data-lanc-anual="${a.l.id}"><td>${esc(a.l.descricao)}${a.est ? ' <span class="muted">· ciclo atual estimado</span>' : ''}</td><td class="r">${R(a.l.valor)}</td><td>${nomeMesC(mesDe(a.l.competencia))}</td><td class="r">${R(a.v)}</td></tr>`).join('')}
+      </tbody></table>
+      <p class="nota">Até a próxima cobrança, o ciclo em curso (pago antes da Central existir) usa o mesmo valor como estimativa. Para marcar outra despesa como anual, abra o lançamento e marque "Despesa anual".</p></details>` : ''}
+  </div>`;
 }
 
 function graficoBarras(alvo, serie, opts = {}) {
@@ -510,11 +575,12 @@ function projecaoMes(m) {
   let fixos = 0;
   const fixosPorCat = {};
   for (const l of S.lanc) {
-    if (l.tipo !== 'despesa' || mesDe(l.competencia) !== m || soCaixa(l)) continue;
+    if (l.tipo !== 'despesa' || soCaixa(l)) continue;
     const c = cb[l.categoria_id];
     if (c?.deducao || c?.nome === 'Tráfego pago') continue;
-    fixos += Number(l.valor);
-    fixosPorCat[c?.nome || 'Outros'] = (fixosPorCat[c?.nome || 'Outros'] || 0) + Number(l.valor);
+    const v = valorComp(l, m); if (!v) continue;
+    fixos += v;
+    fixosPorCat[c?.nome || 'Outros'] = (fixosPorCat[c?.nome || 'Outros'] || 0) + v;
   }
   const real = { bruto, gateway, impostos, custosVenda, invest, fixos, resultado: bruto - custosVenda - invest - fixos };
   const proj = corrente
@@ -536,6 +602,51 @@ function chipRoas(r) {
   if (r >= ROAS_EMPATE) return `<span class="chip warn">● ${t}</span>`;
   return `<span class="chip bad">▼ ${t}</span>`;
 }
+// Quanto é preciso faturar no mês para pagar anúncios, gateway, impostos e custos fixos
+function equilibrio(p, nVendas) {
+  const c = p.real.bruto ? p.real.custosVenda / p.real.bruto : ALIQ_TOTAL + 0.03; // gateway + impostos por R$ vendido
+  const roas = p.real.invest ? p.real.bruto / p.real.invest : NaN;
+  const margem = 1 - c - (roas > 0 ? 1 / roas : 1);                                  // sobra de cada R$ 1 vendido
+  const meta = margem > 0 ? p.real.fixos / margem : Infinity;
+  const ticket = nVendas ? p.real.bruto / nVendas : NaN;
+  const falta = Math.max(0, meta - p.real.bruto);
+  const restantes = p.corrente ? p.total - p.passados + 1 : 0;                        // inclui hoje
+  const ritmo = p.passados ? p.real.bruto / p.passados : 0;
+  const roasMin = p.proj.invest ? (p.proj.fixos / p.proj.invest + 1) / (1 - c) : NaN;
+  const diaEmpate = ritmo && isFinite(meta) ? Math.ceil(meta / ritmo) : Infinity;
+  return { c, roas, margem, meta, ticket, falta, restantes, ritmo, roasMin, diaEmpate };
+}
+const fmtRoas = (r) => (isFinite(r) ? r.toFixed(2).replace('.', ',') : '—');
+function blocoEquilibrio(p, nVendas) {
+  if (!p.real.fixos) return '';
+  const e = equilibrio(p, nVendas);
+  const titulo = '<h2>⚖️ Ponto de equilíbrio</h2>';
+  if (!isFinite(e.meta)) return `<div class="card mt equilibrio"><div class="card-head"><div>${titulo}<p class="muted">Com o ROAS atual (${fmtRoas(e.roas)}), cada venda não paga nem o anúncio e as taxas. Não existe faturamento que empate o mês sem melhorar o ROAS.</p></div></div></div>`;
+  const pctReal = Math.min(100, (p.real.bruto / e.meta) * 100);
+  const pctProj = Math.min(100, (p.proj.bruto / e.meta) * 100);
+  let status;
+  if (!p.corrente) status = p.real.bruto >= e.meta ? `<span class="chip ok">✓ Empatou: faturou ${Rk(p.real.bruto)} para uma meta de ${Rk(e.meta)}</span>` : `<span class="chip bad">✗ Não empatou: faltaram ${Rk(e.meta - p.real.bruto)}</span>`;
+  else if (e.falta === 0) status = '<span class="chip ok">✓ Meta batida: daqui pra frente é lucro</span>';
+  else if (e.diaEmpate <= p.total) status = `<span class="chip ok">No ritmo atual, empata por volta do dia ${e.diaEmpate}</span>`;
+  else status = `<span class="chip bad">No ritmo atual, não empata: a projeção fica ${Rk(e.meta - p.proj.bruto)} abaixo</span>`;
+  const porDia = e.restantes ? e.falta / e.restantes : 0;
+  return `<div class="card mt equilibrio">
+    <div class="card-head"><div>${titulo}<p class="muted">Faturamento que paga anúncios, gateway, impostos e custos fixos, com o ROAS e as taxas do mês</p></div>${status}</div>
+    <div class="eq-meta"><span>Faturar</span><b class="num">${R(e.meta)}</b><span>no mês para fechar no zero</span></div>
+    <div class="eq-barra" role="img" aria-label="${pct(pctReal / 100)} da meta">
+      <span class="eq-real" style="width:${pctReal}%"></span>
+      ${p.corrente ? `<span class="eq-proj" style="left:${pctProj}%" title="Projeção do mês: ${R(p.proj.bruto)}"></span>` : ''}
+    </div>
+    <div class="eq-legenda"><span><i class="eq-dot-real"></i>Faturado: <b class="num">${R(p.real.bruto)}</b> (${pct(pctReal / 100)})</span>${p.corrente ? `<span><i class="eq-dot-proj"></i>Projeção: <b class="num">${R(p.proj.bruto)}</b></span>` : ''}</div>
+    <div class="eq-grid">
+      ${p.corrente && e.falta > 0 ? `<div><span>Falta faturar</span><b class="num">${R(e.falta)}</b><small>${isFinite(e.ticket) && e.falta ? `≈ ${Math.ceil(e.falta / e.ticket)} vendas de ${R(e.ticket)}` : ''}</small></div>
+      <div><span>Por dia, até o fim do mês</span><b class="num">${R(porDia)}</b><small>nos ${e.restantes} dias restantes · ritmo atual ${R(e.ritmo)}/dia</small></div>` : ''}
+      <div><span>ROAS para empatar</span><b class="num ${e.roas >= e.roasMin ? 'pos' : 'neg'}">${fmtRoas(e.roasMin)}</b><small>com a verba ${p.corrente ? 'projetada' : 'do mês'} de ${Rk(p.proj.invest)} · hoje ${fmtRoas(e.roas)}</small></div>
+      <div><span>Sobra de cada R$ 100 vendidos</span><b class="num">${R(e.margem * 100)}</b><small>depois de anúncio, gateway e impostos, para pagar os fixos</small></div>
+    </div>
+  </div>`;
+}
+
 function viewPerformance(el) {
   const m = S.mes;
   const gastosMes = S.gastos.filter((g) => g.data.slice(0, 7) === m);
@@ -585,6 +696,7 @@ function viewPerformance(el) {
       <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
       <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor ${lucro < 0 ? 'neg' : lucro > 0 ? 'pos' : ''}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
     </div>
+    ${blocoEquilibrio(p, nVendas)}
 
     <div class="grid cols-2 mt">
       <div class="card">
@@ -599,7 +711,7 @@ function viewPerformance(el) {
             ${linhaProj('Custos fixos e operacionais', p.real.fixos, p.proj.fixos, true)}
             <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : 'pos'}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : 'pos'}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
           </tbody></table></div>
-        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro.</p>
+        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro, com as assinaturas anuais divididas em 12.</p>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
@@ -675,6 +787,54 @@ function somaAds(rows) {
 }
 const Rn = (v) => (isFinite(v) ? R(v) : '—');
 const pn = (v) => (isFinite(v) ? pct(v) : '—');
+// Período anterior equivalente, para comparar as taxas do funil
+function periodoAnterior(per) {
+  if (S.adsPeriodo === 'mes' || !S.adsPeriodo) { const m = somaMes(S.mes, -1); return { ini: inicioMes(m), fim: fimMes(m), rot: nomeMesC(m) }; }
+  const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
+  return { ini: somaDias(per.ini, -dias), fim: somaDias(per.ini, -1), rot: dias === 1 ? 'dia anterior' : `${dias} dias anteriores` };
+}
+function vendasReaisEntre(ini, fim) { return S.vendas.filter((v) => v.status === 'paid' && !ehBump(v) && diaLocal(v.data_venda) >= ini && diaLocal(v.data_venda) <= fim).length; }
+function funilVisual(t, vendas, tp, vendasAnt, rotAnt) {
+  const et = [
+    { n: 'Impressões', v: t.impressoes, ant: tp.impressoes, custo: ['CPM', t.cpm] },
+    { n: 'Assistiram 3s', v: t.v3, ant: tp.v3, taxa: ['Hook rate', 'do total de impressões', t.impressoes], custo: null },
+    { n: 'Cliques no link', v: t.cliques, ant: tp.cliques, taxa: ['CTR', 'das impressões', t.impressoes, tp.impressoes], custo: ['CPC', t.cpc] },
+    { n: 'Visitas à página', v: t.lpv, ant: tp.lpv, taxa: ['Connect rate', 'dos cliques carregaram a página', t.cliques, tp.cliques], custo: ['por visita', t.lpv ? t.gasto / t.lpv : NaN] },
+    { n: 'Checkouts', v: t.checkouts, ant: tp.checkouts, taxa: ['Página → checkout', 'das visitas iniciaram a compra', t.lpv, tp.lpv], custo: ['por checkout', t.checkouts ? t.gasto / t.checkouts : NaN] },
+    { n: 'Vendas', v: vendas, ant: vendasAnt, taxa: ['Checkout → venda', 'dos checkouts viraram venda (Pagar.me)', t.checkouts, tp.checkouts], custo: ['CPA', vendas ? t.gasto / vendas : NaN] },
+  ];
+  et[1].taxa.push(tp.impressoes);
+  const topo = Math.log10((et[0].v || 1) + 1);
+  const larg = (v) => 22 + 78 * (topo ? Math.log10((v || 0) + 1) / topo : 0);
+  // Taxa de cada etapa e variação contra o período anterior
+  let pior = null;
+  for (const e of et) {
+    if (!e.taxa) continue;
+    const [, , base, baseAnt] = e.taxa;
+    e.tx = base ? e.v / base : NaN;
+    e.txAnt = baseAnt ? e.ant / baseAnt : NaN;
+    e.var = isFinite(e.tx) && isFinite(e.txAnt) && e.txAnt > 0 ? e.tx / e.txAnt - 1 : NaN;
+    if (isFinite(e.var) && e.var < -0.1 && (!pior || e.var < pior.var)) pior = e;
+  }
+  const cores = ['#bcd7f7', '#93bff2', '#69a6ec', '#3f8be2', '#2470cc', '#1757a6'];
+  const linhas = et.map((e, i) => {
+    const w1 = larg(e.v), w2 = i < et.length - 1 ? larg(et[i + 1].v) : w1 * 0.86;
+    const a = (100 - w1) / 2, b = (100 - w2) / 2;
+    const varTxt = isFinite(e.var) ? `<span class="fn-var ${e.var >= 0 ? 'ok' : 'bad'}">${e.var >= 0 ? '▲' : '▼'} ${pct(Math.abs(e.var))} vs ${esc(rotAnt)}</span>` : '';
+    return `<div class="fn-linha${e === pior ? ' fn-alerta' : ''}">
+      <div class="fn-faixa"><div class="fn-forma" style="clip-path:polygon(${a}% 0,${100 - a}% 0,${100 - b}% 100%,${b}% 100%);background:${cores[i]}"></div>
+        <div class="fn-rot${i >= 3 ? ' claro' : ''}"><b class="num">${fmtN(e.v)}</b><span>${e.n}</span></div></div>
+      <div class="fn-info">
+        ${e.taxa ? `<div class="fn-taxa"><b class="num">${pn(e.tx)}</b> <span>${e.taxa[0]}</span></div><small>${e.taxa[1]}</small>${varTxt}` : '<div class="fn-taxa"><span>Topo do funil</span></div>'}
+        ${e.custo && isFinite(e.custo[1]) ? `<small class="fn-custo">${R(e.custo[1])} ${e.custo[0]}</small>` : ''}
+        ${e === pior ? '<small class="fn-aviso">⚠️ Maior queda do período</small>' : ''}
+      </div></div>`;
+  }).join('');
+  const convTotal = t.lpv ? vendas / t.lpv : NaN;
+  return `<div class="funil-v">${linhas}</div>
+    <p class="nota">A largura de cada faixa usa escala logarítmica, senão as últimas etapas sumiriam. Conversão da página (visitas → vendas): <b>${pn(convTotal)}</b>. Vendas são as reais da Pagar.me (sem contar o bump sozinho); as outras etapas vêm do Meta.</p>`;
+}
+
 function viewAds(el) {
   const per = periodoAds();
   const rows = S.ads.filter((r) => r.data >= per.ini && r.data <= per.fim);
@@ -698,7 +858,8 @@ function viewAds(el) {
       <td class="desc ad-nome" title="${esc(a.nome)}">${medalha(i)}${esc(a.nome)}<small>${esc(a.campanha || '')}${a.conjunto ? ' · ' + esc(a.conjunto) : ''}</small></td>
       <td class="r">${chipRoas(a.t.roas)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${a.t.compras}</td><td class="r">${Rn(a.t.cpa)}</td>
       <td class="r esconde-mobile">${pn(a.t.hook)}</td><td class="r esconde-mobile">${pn(a.t.ret)}</td><td class="r esconde-mobile">${pn(a.t.ctr)}</td><td class="r esconde-mobile">${Rn(a.t.cpm)}</td></tr>`;
-  const funil = [['Impressões', tot.impressoes], ['Views de 3s (gancho)', tot.v3], ['Cliques no link', tot.cliques], ['Visitas à página', tot.lpv], ['Checkouts iniciados', tot.checkouts], ['Compras (Meta)', tot.compras], ['Vendas reais (Pagar.me)', vendasReais]];
+  const ant = periodoAnterior(per);
+  const totAnt = somaAds(S.ads.filter((r) => r.data >= ant.ini && r.data <= ant.fim));
   const ultima = S.ads.map((r) => r.atualizado_em).sort().pop();
 
   el.innerHTML = `
@@ -723,21 +884,151 @@ function viewAds(el) {
       <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ROAS e compras por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.</p>
     </div>
 
+    <div class="card mt">
+      <div class="card-head"><div><h2>🔻 Funil de vendas</h2><p class="muted">Do anúncio até a venda · ${per.rot}, comparado com ${esc(ant.rot)}</p></div></div>
+      ${tot.impressoes ? funilVisual(tot, vendasReais, totAnt, vendasReaisEntre(ant.ini, ant.fim), ant.rot) : '<div class="vazio">Sem dados de anúncios no período.</div>'}
+    </div>
+
     <div class="grid cols-2 mt">
-      <div class="card">
+      <div class="card" style="grid-column:1/-1">
         <div class="card-head"><h2>Por campanha</h2></div>
         <div class="tabela-wrap"><table class="num"><thead><tr><th>Campanha</th><th class="r">Gasto</th><th class="r">ROAS</th><th class="r">Compras</th><th class="r">CPA</th><th class="r esconde-mobile">CTR</th></tr></thead>
         <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
       </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Funil</h2><p class="muted">Do anúncio até a venda</p></div></div>
-        <div class="funil">${funil.map(([n, v], i) => { const ant = i ? funil[i - 1][1] : 0; return `
-          <div class="funil-linha"><span>${n}</span><b class="num">${fmtN(v)}</b><small class="num">${i ? pctOuTraco(v, ant) : ''}</small>
-          <div class="trilho"><span style="width:${funil[0][1] ? Math.max(1.5, Math.sqrt(v / funil[0][1]) * 100) : 0}%"></span></div></div>`; }).join('')}</div>
-        <p class="nota">O percentual mostra a conversão em relação à etapa anterior.</p>
-      </div>
     </div>`;
   el.querySelectorAll('#ads-per button').forEach((b) => b.onclick = () => { S.adsPeriodo = b.dataset.p; render(); });
+}
+
+/* =========================================================
+   SIMULADOR DE CENÁRIOS
+   ========================================================= */
+// Sugestões a partir dos dados reais: anúncios dos dias com gasto registrado nos últimos 30 dias,
+// conversões e preços dos últimos 60 dias, custos fixos do mês atual (competência, anuais divididas).
+function sugestoesSim() {
+  const hoje = hojeStr(), d30 = somaDias(hoje, -29), d60 = somaDias(hoje, -59);
+  const diasAds = new Set(S.gastos.filter((g) => g.data >= d30 && g.data <= hoje && Number(g.gasto) > 0).map((g) => g.data));
+  const investAds = S.gastos.filter((g) => diasAds.has(g.data)).reduce((t, g) => t + Number(g.gasto), 0);
+  const taeAds = S.vendas.filter((v) => v.status === 'paid' && diasAds.has(diaLocal(v.data_venda)) && ehTAE(v)).length;
+  const v60 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d60);
+  const tae = v60.filter(ehTAE), nT = tae.length;
+  const nB = v60.filter(temBump).length, nU = v60.filter(temUpsell).length;
+  const brutoTot = v60.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const gw = v60.reduce((t, v) => t + custoVenda(v), 0);
+  const mesAtual = mesDe(hoje);
+  const p = projecaoMes(mesAtual);
+  const cPro = catNome('Pró-labore e retiradas');
+  const pro = S.lanc.filter((l) => l.tipo === 'despesa' && l.categoria_id === cPro).reduce((t, l) => t + valorComp(l, mesAtual), 0);
+  const outros30 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d30).reduce((t, v) => t + valorDe([v], 'outro'), 0);
+  const dias = diasAds.size;
+  return {
+    invest: { v: dias ? Math.round(investAds / dias * 30) : 0, fonte: dias ? `média de ${R(investAds / dias)}/dia nos ${dias} dias com anúncios` : 'sem dados de anúncios' },
+    cpa: { v: taeAds ? Math.round(investAds / taeAds) : 60, fonte: taeAds ? `${R(investAds)} ÷ ${taeAds} vendas do TAE nesses dias` : 'estimativa' },
+    ticket: { v: nT ? Math.round(valorDe(tae, 'tae') / nT) : 297, fonte: nT ? `média de ${nT} vendas do TAE (60 dias)` : 'preço cheio' },
+    bump: { v: nT ? Math.round((nB / nT) * 1000) / 10 : 0, fonte: `${nB} bumps em ${nT} vendas do TAE` },
+    precoBump: { v: nB ? Math.round(valorDe(v60, 'bump') / nB) : 47, fonte: nB ? 'preço médio pago (60 dias)' : 'estimativa' },
+    upsell: { v: nT ? Math.round((nU / nT) * 1000) / 10 : 0, fonte: `${nU} upsells em ${nT} vendas do TAE` },
+    precoUpsell: { v: nU ? Math.round(valorDe(v60, 'upsell') / nU) : 97, fonte: nU ? 'preço médio pago (60 dias)' : 'estimativa' },
+    outras: { v: Math.round(outros30), fonte: 'mentoria e outros produtos nos últimos 30 dias' },
+    gateway: { v: brutoTot ? Math.round((gw / brutoTot) * 1000) / 10 : 4, fonte: 'taxa real da Pagar.me (60 dias)' },
+    impostos: { v: Math.round(ALIQ_TOTAL * 10000) / 100, fonte: 'PIS, COFINS, IRPJ e CSLL (Lucro Presumido)' },
+    fixos: { v: Math.round(p.real.fixos - pro), fonte: `custos fixos de ${nomeMesC(mesAtual)} sem o pró-labore, anuais divididas` },
+    prolabore: { v: Math.round(pro), fonte: `retiradas de ${nomeMesC(mesAtual)}` },
+  };
+}
+const CAMPOS_SIM = [
+  ['invest', '📣 Investimento em anúncios no mês', 'R$', 500],
+  ['cpa', '🎯 Custo por venda do TAE (CPA)', 'R$', 1],
+  ['ticket', '🟢 Valor médio pago no TAE', 'R$', 1],
+  ['bump', '🟡 Conversão do order bump', '%', 0.5],
+  ['precoBump', 'Preço do bump', 'R$', 1],
+  ['upsell', '🔵 Conversão do upsell', '%', 0.5],
+  ['precoUpsell', 'Preço do upsell', 'R$', 1],
+  ['outras', '🟣 Outras vendas no mês (mentoria etc.)', 'R$', 100],
+  ['gateway', 'Taxa do gateway', '%', 0.1],
+  ['impostos', 'Impostos sobre o faturamento', '%', 0.1],
+  ['fixos', '🏢 Custos fixos (sem pró-labore)', 'R$', 100],
+  ['prolabore', '👤 Pró-labore e retiradas', 'R$', 500],
+];
+function calcSim(x) {
+  const vendas = x.cpa > 0 ? x.invest / x.cpa : 0;
+  const bruto = vendas * (x.ticket + (x.bump / 100) * x.precoBump + (x.upsell / 100) * x.precoUpsell) + x.outras;
+  const gateway = bruto * x.gateway / 100, impostos = bruto * x.impostos / 100;
+  const resultado = bruto - gateway - impostos - x.invest - x.fixos - x.prolabore;
+  const c = (x.gateway + x.impostos) / 100;
+  const roas = x.invest ? bruto / x.invest : NaN;
+  const margem = 1 - c - (roas > 0 ? 1 / roas : 1);
+  const meta = margem > 0 ? (x.fixos + x.prolabore) / margem : Infinity;
+  const roasMin = x.invest ? ((x.fixos + x.prolabore) / x.invest + 1) / (1 - c) : NaN;
+  const cpaMax = isFinite(roasMin) && roasMin > 0 ? (x.ticket + (x.bump / 100) * x.precoBump + (x.upsell / 100) * x.precoUpsell) / (roasMin - x.outras / x.invest) : NaN;
+  return { vendas, bruto, gateway, impostos, resultado, roas, margem, meta, roasMin, cpaMax };
+}
+function viewSim(el) {
+  const sug = sugestoesSim();
+  let salvo = null; try { salvo = JSON.parse(localStorage.getItem('sim') || 'null'); } catch { /* sem storage */ }
+  const x = {}; for (const [k] of CAMPOS_SIM) x[k] = salvo && isFinite(salvo[k]) ? salvo[k] : sug[k].v;
+  const guardar = () => { try { localStorage.setItem('sim', JSON.stringify(x)); } catch { /* ok */ } };
+  const fmtCampo = (k, v) => (CAMPOS_SIM.find((c) => c[0] === k)[2] === '%' ? String(v).replace('.', ',') : Math.round(v).toLocaleString('pt-BR'));
+  const sigla = (k) => CAMPOS_SIM.find((c) => c[0] === k)[2];
+  const cenarios = [
+    ['base', '📍 Hoje (últimos 30 dias)', () => { for (const [k] of CAMPOS_SIM) x[k] = sug[k].v; }],
+    ['escala', '🚀 Escalar +50% (CPA +15%)', () => { x.invest = Math.round(sug.invest.v * 1.5); x.cpa = Math.round(sug.cpa.v * 1.15); }],
+    ['bump', '🟡 Bump também no Pix (+10 p.p.)', () => { x.bump = Math.round((sug.bump.v + 10) * 10) / 10; }],
+    ['pro', '✂️ Pró-labore de R$ 10 mil', () => { x.prolabore = 10000; }],
+  ];
+  el.innerHTML = `
+    <div class="sim-cenarios">${cenarios.map(([k, n]) => `<button type="button" class="btn btn-sm" data-cen="${k}">${n}</button>`).join('')}</div>
+    <div class="sim-grid mt">
+      <div class="card">
+        <div class="card-head"><div><h2>🎛️ Premissas</h2><p class="muted">Já vêm preenchidas com os seus números reais. Mude só o que quiser testar.</p></div></div>
+        <div class="sim-campos">${CAMPOS_SIM.map(([k, n, u, passo]) => `
+          <label class="sim-campo" data-campo="${k}">
+            <span class="sim-nome">${n}</span>
+            <span class="sim-input"><em>${u === 'R$' ? 'R$' : ''}</em><input inputmode="decimal" name="${k}" value="${fmtCampo(k, x[k])}" data-passo="${passo}"><em>${u === '%' ? '%' : ''}</em>
+              <button type="button" class="sim-volta" data-volta="${k}" title="Voltar ao valor sugerido">↺</button></span>
+            <small class="sim-fonte">Sugerido: <b>${u === 'R$' ? R(sug[k].v) : fmtCampo(k, sug[k].v) + '%'}</b> · ${esc(sug[k].fonte)}</small>
+          </label>`).join('')}</div>
+      </div>
+      <div>
+        <div class="card sim-res" id="sim-res"></div>
+        <div class="card mt"><div class="card-head"><div><h2>🧭 Mapa de cenários</h2><p class="muted">Resultado do mês para cada combinação de verba e custo por venda. O quadro com borda é o cenário atual.</p></div></div>
+          <div id="sim-mapa" class="tabela-wrap"></div>
+          <p class="nota">Ao escalar a verba, o custo por venda costuma subir. Olhe a linha da verba que você quer e veja até que CPA o mês ainda fecha no azul.</p></div>
+      </div>
+    </div>`;
+  const res = el.querySelector('#sim-res'), mapa = el.querySelector('#sim-mapa');
+  const sinal = (v) => `${v < 0 ? '−' : ''}${R(Math.abs(v))}`;
+  const pinta = () => {
+    const r = calcSim(x);
+    const linha = (n, v, neg) => `<tr><td>${n}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(v))}</td></tr>`;
+    res.innerHTML = `
+      <div class="card-head"><div><h2>📊 Resultado do mês simulado</h2></div></div>
+      <div class="sim-big ${r.resultado < 0 ? 'neg' : 'pos'}"><span>${r.resultado < 0 ? 'Prejuízo' : 'Lucro'}</span><b class="num">${sinal(r.resultado)}</b><small>margem ${pct(r.bruto ? r.resultado / r.bruto : NaN)} · ROAS ${fmtRoas(r.roas)} · ${Math.round(r.vendas)} vendas do TAE</small></div>
+      <table class="num regime-tab"><tbody>
+        ${linha('Faturamento bruto', r.bruto)}${linha('Gateway', r.gateway, true)}${linha('Impostos', r.impostos, true)}
+        ${linha('Anúncios', x.invest, true)}${linha('Custos fixos', x.fixos, true)}${linha('Pró-labore', x.prolabore, true)}
+        <tr class="linha-total"><td>Resultado</td><td class="r ${r.resultado < 0 ? 'neg' : 'pos'}"><b>${sinal(r.resultado)}</b></td></tr></tbody></table>
+      <div class="eq-grid sim-eq">
+        <div><span>Faturamento para empatar</span><b class="num">${isFinite(r.meta) ? R(r.meta) : '—'}</b><small>com este ROAS e estas taxas</small></div>
+        <div><span>ROAS para empatar</span><b class="num">${fmtRoas(r.roasMin)}</b><small>com esta verba</small></div>
+        <div><span>CPA máximo para empatar</span><b class="num">${isFinite(r.cpaMax) && r.cpaMax > 0 ? R(r.cpaMax) : '—'}</b><small>hoje ${R(x.cpa)}</small></div>
+      </div>`;
+    const invs = [0.5, 0.75, 1, 1.25, 1.5, 2].map((f) => Math.round(x.invest * f / 100) * 100);
+    const cpas = [0.8, 0.9, 1, 1.1, 1.2, 1.35].map((f) => Math.round(x.cpa * f));
+    const lim = Math.max(1, ...invs.flatMap((iv) => cpas.map((cp) => Math.abs(calcSim({ ...x, invest: iv, cpa: cp }).resultado))));
+    mapa.innerHTML = `<table class="num sim-mapa"><thead><tr><th>Verba \\ CPA</th>${cpas.map((cp) => `<th class="r">${R(cp)}</th>`).join('')}</tr></thead><tbody>
+      ${invs.map((iv, i) => `<tr><th>${Rk(iv)}</th>${cpas.map((cp, j) => { const rr = calcSim({ ...x, invest: iv, cpa: cp }); const a = Math.min(1, Math.abs(rr.resultado) / lim); const cor = rr.resultado < 0 ? `rgba(220,60,60,${0.08 + a * 0.32})` : `rgba(40,110,220,${0.08 + a * 0.32})`;
+        return `<td class="r${i === 2 && j === 2 ? ' sim-atual' : ''}" style="background:${cor}" title="ROAS ${fmtRoas(rr.roas)}"><b>${rr.resultado < 0 ? '−' : ''}${Rk(Math.abs(rr.resultado))}</b><small>ROAS ${fmtRoas(rr.roas)}</small></td>`; }).join('')}</tr>`).join('')}
+    </tbody></table>`;
+    el.querySelectorAll('.sim-campo').forEach((c) => { const k = c.dataset.campo; c.classList.toggle('mudado', Math.abs(x[k] - sug[k].v) > 1e-9); });
+  };
+  el.querySelectorAll('.sim-input input').forEach((inp) => {
+    inp.oninput = () => { const n = paraNumero(inp.value); if (isFinite(n)) { x[inp.name] = n; guardar(); pinta(); } };
+    inp.onblur = () => { inp.value = fmtCampo(inp.name, x[inp.name]); };
+    inp.onkeydown = (e) => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); const pas = Number(inp.dataset.passo); x[inp.name] = Math.max(0, Math.round((x[inp.name] + (e.key === 'ArrowUp' ? pas : -pas)) * 100) / 100); inp.value = fmtCampo(inp.name, x[inp.name]); guardar(); pinta(); } };
+  });
+  el.querySelectorAll('[data-volta]').forEach((b) => b.onclick = (e) => { e.preventDefault(); const k = b.dataset.volta; x[k] = sug[k].v; el.querySelector(`input[name=${k}]`).value = fmtCampo(k, x[k]); guardar(); pinta(); });
+  el.querySelectorAll('[data-cen]').forEach((b) => b.onclick = () => { cenarios.find((c) => c[0] === b.dataset.cen)[2](); guardar(); viewSim(el); });
+  pinta();
 }
 
 /* =========================================================
@@ -1156,6 +1447,7 @@ function modalLanc(l, tipoNovo = 'despesa', pre = null) {
       <label class="campo">Data do pagamento<input type="date" name="pagamento" value="${d.pagamento || ''}"></label>
       <label class="check full"><input type="checkbox" name="pago" ${d.pagamento ? 'checked' : ''}> <span id="lbl-pago">${tipo === 'receita' ? 'Já recebido' : 'Já pago'}</span></label>
       ${novo ? `<label class="check full"><input type="checkbox" name="repetir"> Repetir todo mês (vira uma conta recorrente)</label>` : ''}
+      <label class="check full" id="lbl-anual"><input type="checkbox" name="anual" ${d.rateio_meses > 1 ? 'checked' : ''}> Despesa anual: dividir em 12 meses no resultado (o caixa continua com a saída inteira)</label>
       <label class="campo full">Observação<input name="observacao" maxlength="300" value="${esc(d.observacao || '')}"></label>
     </div>
     <p class="erro" id="m-erro"></p>
@@ -1168,6 +1460,7 @@ function modalLanc(l, tipoNovo = 'despesa', pre = null) {
     const pintaTipo = () => {
       segs.forEach((b) => b.classList.toggle('ativo', b.dataset.t === tipo));
       m.querySelector('#lbl-pago').textContent = tipo === 'receita' ? 'Já recebido' : 'Já pago';
+      m.querySelector('#lbl-anual').classList.toggle('hidden', tipo !== 'despesa');
     };
     pintaTipo();
     segs.forEach((b) => b.onclick = () => { tipo = b.dataset.t; f.categoria_id.innerHTML = opcoesCat(tipo, ''); pintaTipo(); });
@@ -1229,6 +1522,7 @@ function modalLanc(l, tipoNovo = 'despesa', pre = null) {
         vencimento: f.vencimento.value, competencia: inicioMes(f.competencia.value),
         pagamento: f.pago.checked ? (f.pagamento.value || hojeStr()) : null,
         forma: f.forma.value || null, observacao: f.observacao.value.trim() || null,
+        rateio_meses: tipo === 'despesa' && f.anual.checked ? 12 : null,
       };
       try {
         if (novo && f.repetir?.checked) {
@@ -1430,6 +1724,7 @@ function ligarShell() {
   document.querySelectorAll('#regime button').forEach((b) => b.onclick = () => { S.regime = b.dataset.regime; localStorage.setItem('regime', S.regime); render(); });
   document.getElementById('novo').onclick = () => modalLanc(null, 'despesa');
   document.getElementById('sair').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  document.getElementById('seguranca').onclick = modalSeguranca;
   document.addEventListener('keydown', (e) => {
     if (e.key === 'n' && !e.metaKey && !e.ctrlKey && !document.querySelector('.modal') && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
       e.preventDefault(); modalLanc(null, 'despesa');
@@ -1437,11 +1732,92 @@ function ligarShell() {
   });
   const h = location.hash.slice(1);
   if (VIEWS.some((v) => v.id === h)) S.view = h;
-  addEventListener('hashchange', () => { const x = location.hash.slice(1); if (VIEWS.some((v) => v.id === x) && x !== S.view) { S.view = x; render(); } });
+  addEventListener('hashchange', () => { const x = location.hash.slice(1); if (VIEWS.some((v) => v.id === x) && x !== S.view) { document.getElementById('modal-root').innerHTML = ''; S.view = x; render(); } });
   let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'geral' && !document.querySelector('.modal')) render(); }, 200); });
 }
 
+/* ---------- Verificação em duas etapas (TOTP) ---------- */
+async function precisaCodigo() {
+  const { data, error } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error) return false;
+  return data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+}
+async function fatorTotp() {
+  const { data } = await sb.auth.mfa.listFactors();
+  return (data?.totp || []).find((f) => f.status === 'verified') || null;
+}
+function mostrarMfa(user) {
+  ['app', 'login'].forEach((id) => document.getElementById(id).classList.add('hidden'));
+  document.getElementById('mfa').classList.remove('hidden');
+  const f = document.getElementById('mfa-form');
+  f.reset(); document.getElementById('mfa-erro').textContent = '';
+  f.codigo.focus();
+  f.codigo.oninput = () => { f.codigo.value = f.codigo.value.replace(/\D/g, '').slice(0, 6); if (f.codigo.value.length === 6) f.requestSubmit(); };
+  document.getElementById('mfa-sair').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('[type=submit]'); btn.disabled = true;
+    const fator = await fatorTotp();
+    const { error } = fator ? await sb.auth.mfa.challengeAndVerify({ factorId: fator.id, code: f.codigo.value }) : { error: new Error('sem fator') };
+    btn.disabled = false;
+    if (error) { document.getElementById('mfa-erro').textContent = 'Código inválido ou expirado. Tente o código novo do app.'; f.codigo.value = ''; f.codigo.focus(); return; }
+    document.getElementById('mfa').classList.add('hidden');
+    entrar(user);
+  };
+}
+async function aposLogin(user) {
+  if (await precisaCodigo()) mostrarMfa(user); else entrar(user);
+}
+async function modalSeguranca() {
+  const fator = await fatorTotp();
+  const corpo = fator
+    ? `<div class="seg-corpo"><p><span class="chip ok">✓ Ativada</span></p>
+        <p>Para entrar na Central, além da senha é pedido o código de 6 dígitos do app autenticador do seu celular. O banco de dados também exige esse código: sem ele, ninguém lê nem altera nada, mesmo com a sua senha.</p>
+        <p class="muted">Se trocar de celular, desative aqui antes e ative de novo no aparelho novo.</p>
+        <div class="acoes"><button type="button" class="btn btn-danger" id="sg-off">Desativar</button><div><button type="button" class="btn" data-cancelar>Fechar</button></div></div></div>`
+    : `<div class="seg-corpo" id="sg-passos">
+        <p>Com a verificação em duas etapas, quem tiver a sua senha ainda precisa do código que muda a cada 30 segundos no seu celular.</p>
+        <ol class="seg-lista"><li>Instale um app autenticador no celular: <b>Google Authenticator</b>, <b>Microsoft Authenticator</b> ou o do <b>1Password</b>.</li>
+          <li>Clique em <b>Começar</b> e escaneie o QR code com o app.</li><li>Digite o código de 6 dígitos que aparecer.</li></ol>
+        <div class="acoes"><span></span><div><button type="button" class="btn" data-cancelar>Agora não</button><button type="button" class="btn btn-primary" id="sg-ini">Começar</button></div></div></div>`;
+  abrirModal('🔒 Verificação em duas etapas', corpo, (m, fechar) => {
+    m.querySelector('[data-cancelar]').onclick = fechar;
+    const off = m.querySelector('#sg-off');
+    if (off) off.onclick = async () => {
+      if (off.dataset.conf !== '1') { off.dataset.conf = '1'; off.textContent = 'Confirmar: desativar'; return; }
+      const { error } = await sb.auth.mfa.unenroll({ factorId: fator.id });
+      if (error) return toast(`Erro: ${error.message}`, true);
+      fechar(); toast('Verificação em duas etapas desativada');
+    };
+    const ini = m.querySelector('#sg-ini');
+    if (ini) ini.onclick = async () => {
+      ini.disabled = true;
+      // Limpa tentativas anteriores não concluídas
+      const { data: lista } = await sb.auth.mfa.listFactors();
+      for (const f of (lista?.all || []).filter((x) => x.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: f.id });
+      const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: `Central ${new Date().toLocaleDateString('pt-BR')}` });
+      if (error) { ini.disabled = false; return toast(`Erro: ${error.message}`, true); }
+      const passos = m.querySelector('#sg-passos');
+      passos.innerHTML = `<p>Escaneie com o app autenticador:</p>
+        <div class="seg-qr"><img src="${data.totp.qr_code}" alt="QR code para o app autenticador" width="200" height="200"></div>
+        <p class="muted" style="font-size:12px">Sem câmera? Digite esta chave no app: <code>${esc(data.totp.secret)}</code></p>
+        <label class="campo full">Código de 6 dígitos do app<input id="sg-cod" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="mfa-codigo"></label>
+        <p class="erro" id="sg-erro"></p>
+        <div class="acoes"><span></span><div><button type="button" class="btn" id="sg-canc">Cancelar</button><button type="button" class="btn btn-primary" id="sg-ok">Ativar</button></div></div>`;
+      const cod = passos.querySelector('#sg-cod'); cod.focus();
+      passos.querySelector('#sg-canc').onclick = async () => { await sb.auth.mfa.unenroll({ factorId: data.id }); fechar(); };
+      passos.querySelector('#sg-ok').onclick = async () => {
+        const { error: e2 } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: cod.value.trim() });
+        if (e2) { passos.querySelector('#sg-erro').textContent = 'Código não confere. Confira se o relógio do celular está certo e tente o código novo.'; return; }
+        fechar(); toast('Verificação em duas etapas ativada ✓');
+      };
+      cod.onkeydown = (e) => { if (e.key === 'Enter') passos.querySelector('#sg-ok').click(); };
+    };
+  });
+}
+
 function mostrarLogin() {
+  document.getElementById('mfa').classList.add('hidden');
   document.getElementById('app').classList.add('hidden');
   document.getElementById('login').classList.remove('hidden');
   const f = document.getElementById('login-form');
@@ -1462,9 +1838,11 @@ function entrar(user) {
   carregar();
 }
 
+let verificando = false;
+// Não chamar o supabase dentro do callback (trava o cliente): adia com setTimeout
 sb.auth.onAuthStateChange((evento, sessao) => {
-  if (evento === 'SIGNED_IN' && sessao && !S.user) entrar(sessao.user);
+  if (evento === 'SIGNED_IN' && sessao && !S.user && !verificando) { verificando = true; setTimeout(async () => { await aposLogin(sessao.user); verificando = false; }, 0); }
   if (evento === 'SIGNED_OUT') { S.user = null; mostrarLogin(); }
 });
 const { data: { session } } = await sb.auth.getSession();
-if (session) { if (!S.user) entrar(session.user); } else if (!S.user) mostrarLogin();
+if (session) { if (!S.user && !verificando) { verificando = true; await aposLogin(session.user); verificando = false; } } else if (!S.user) mostrarLogin();
