@@ -56,7 +56,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [],
+  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [],
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -74,6 +74,7 @@ const ic = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 const ICON = {
   geral: ic('<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>'),
   lanc: ic('<path d="M4 6h16M4 12h16M4 18h10"/>'),
+  fin: ic('<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/>'),
   vendas: ic('<path d="M12 2v20"/><path d="M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>'),
   pagar: ic('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
   rec: ic('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
@@ -83,13 +84,13 @@ const ICON = {
 };
 const VIEWS = [
   { id: 'geral', nome: 'Visão geral', icon: 'geral' },
+  { id: 'fin', nome: 'Financeiro', icon: 'fin' },
   { id: 'vendas', nome: 'Vendas', icon: 'vendas' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
   { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
   { id: 'proj', nome: 'Projeção', icon: 'proj' },
   { id: 'cats', nome: 'Categorias', icon: 'cats' },
-  { id: 'funil', nome: 'Funil', icon: 'funil', tag: 'em breve' },
 ];
 
 /* =========================================================
@@ -133,15 +134,16 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas, recebiveis] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis, gastos] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
       buscarTudo('contas', 'nome'),
       buscarTudo('vendas', 'data_venda'),
       buscarTudo('recebiveis', 'data_pagamento'),
+      buscarTudo('gastos_ads', 'data'),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos });
     render();
   } catch (e) {
     console.error(e);
@@ -304,23 +306,23 @@ function render() {
   document.getElementById('titulo').textContent = v.nome;
   document.getElementById('mes-label').textContent = nomeMes(S.mes);
   document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
-  const usaMes = ['geral', 'lanc', 'vendas'].includes(S.view);
-  const usaRegime = S.view === 'geral';
+  const usaMes = ['geral', 'fin', 'lanc', 'vendas'].includes(S.view);
+  const usaRegime = S.view === 'fin';
   document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
-    geral: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
+    geral: 'Performance do mês: investimento em anúncios, vendas, ROAS e funil.',
+    fin: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
     vendas: 'Cada venda com o custo do gateway e dos impostos. Sincroniza com a Pagar.me 2x por dia.',
     pagar: 'Tudo que está em aberto, por data de vencimento.',
     rec: 'Contas fixas lançadas automaticamente todo mês.',
     proj: 'Estimativa de custos para os próximos 6 meses.',
     cats: 'Organize despesas e receitas.',
-    funil: 'Métricas do funil e das campanhas.',
   };
   document.getElementById('subtitulo').textContent = sub[S.view];
   const el = document.getElementById('view');
-  ({ geral: viewGeral, vendas: viewVendas, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats, funil: viewFunil })[S.view](el);
+  ({ geral: viewPerformance, fin: viewGeral, vendas: viewVendas, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
 }
 
 /* =========================================================
@@ -403,7 +405,7 @@ function viewGeral(el) {
       </div>
     </div>`;
 
-  el.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { S.pagarAba = b.dataset.aba || 'despesa'; irPara('pagar'); });
+  el.querySelectorAll('[data-ir]').forEach((b) => b.onclick = () => { S.pagarAba = b.dataset.aba || 'despesa'; irPara(b.dataset.ir); });
   const aj = el.querySelector('#ajustar-saldo'); if (aj) aj.onclick = modalSaldo;
   el.querySelector('#tog-tab').onclick = () => { S.mostrarTabela = !S.mostrarTabela; render(); };
 
@@ -418,9 +420,9 @@ function viewGeral(el) {
   }
 }
 
-function graficoBarras(alvo, serie) {
+function graficoBarras(alvo, serie, opts = {}) {
   const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 220 : 260, ml = 56, mr = 8, mt = 10, mb = 28;
-  const pulaRotulo = W < 500;
+  const cada = opts.cada ? (W < 500 ? opts.cada * 2 : opts.cada) : (W < 500 ? 2 : 1);
   const iw = W - ml - mr, ih = H - mt - mb;
   const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]));
   const passo = escalaPasso(max);
@@ -428,7 +430,7 @@ function graficoBarras(alvo, serie) {
   const y = (v) => mt + ih - (v / topo) * ih;
   const bw = iw / serie.length;
   const barra = Math.min(16, (bw - 10) / 2);
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Receita líquida e despesas nos últimos 12 meses">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${opts.aria || 'Receita líquida e despesas nos últimos 12 meses'}">`;
   for (let v = 0; v <= topo; v += passo) {
     s += `<line class="grid-line" x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}"/>`;
     s += `<text x="${ml - 8}" y="${y(v) + 4}" text-anchor="end" class="num">${Rk(v)}</text>`;
@@ -444,7 +446,7 @@ function graficoBarras(alvo, serie) {
     const x1 = cx - barra - 1, x2 = cx + 1;
     s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
     s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
-    if (!pulaRotulo || i % 2 === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${nomeMesC(d.m)}</text>`;
+    if (i % cada === (cada - 1) % cada || cada === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${opts.rotulo ? opts.rotulo(d) : nomeMesC(d.m)}</text>`;
     s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
   });
   s += `<line class="base" x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}"/></svg>`;
@@ -452,13 +454,13 @@ function graficoBarras(alvo, serie) {
   alvo.innerHTML = s;
   alvo.querySelectorAll('.hit').forEach((h) => {
     const d = serie[+h.dataset.i];
-    const html = `<div class="t">${nomeMes(d.m)}</div>
+    const html = opts.tip ? opts.tip(d) : `<div class="t">${nomeMes(d.m)}</div>
       <div class="r"><span><i style="background:var(--receita)"></i>Receita líquida</span><b class="num">${R(d.rec)}</b></div>
       <div class="r"><span><i style="background:var(--despesa)"></i>Despesas</span><b class="num">${R(d.desp)}</b></div>
       <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Resultado</span><b class="num">${R(d.res)}</b></div>`;
     h.onmousemove = (ev) => mostrarTip(html, ev);
     h.onmouseleave = esconderTip;
-    h.onclick = () => { S.mes = d.m; render(); };
+    if (!opts.semClique) h.onclick = () => { S.mes = d.m; render(); };
   });
 }
 function escalaPasso(max) {
@@ -466,6 +468,89 @@ function escalaPasso(max) {
   const mag = 10 ** Math.floor(Math.log10(bruto));
   const n = bruto / mag;
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
+}
+
+/* =========================================================
+   VISÃO GERAL — PERFORMANCE
+   ========================================================= */
+const ROAS_EMPATE = 1.3;
+const ehBump = (v) => /acesso vital/i.test(v.produto || '') && !/treino de aumento/i.test(v.produto || '');
+function chipRoas(r) {
+  if (!isFinite(r)) return '<span class="chip neutro">—</span>';
+  const t = r.toFixed(2).replace('.', ',');
+  if (r >= 2) return `<span class="chip ok">▲ ${t}</span>`;
+  if (r >= ROAS_EMPATE) return `<span class="chip warn">● ${t}</span>`;
+  return `<span class="chip bad">▼ ${t}</span>`;
+}
+function viewPerformance(el) {
+  const m = S.mes;
+  const ultimo = fimMes(m);
+  const dias = []; for (let d = inicioMes(m); d <= ultimo; d = somaDias(d, 1)) dias.push(d);
+  const gastosMes = S.gastos.filter((g) => g.data.slice(0, 7) === m);
+  const vendasMes = vendasDoMes(m);
+  const invest = gastosMes.reduce((t, g) => t + Number(g.gasto), 0);
+  const bruto = vendasMes.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const liqVendas = vendasMes.reduce((t, v) => t + Number(v.valor_bruto) - custoVenda(v) - impostoVenda(v), 0);
+  const nVendas = vendasMes.filter((v) => !ehBump(v)).length;
+  const roas = invest ? bruto / invest : NaN;
+  const lucro = liqVendas - invest;
+  const soma = (k) => gastosMes.reduce((t, g) => t + (Number(g[k]) || 0), 0);
+  const funil = [
+    ['Impressões', soma('impressoes')], ['Cliques no link', soma('cliques_link')], ['Visitas à página', soma('lpv')],
+    ['Checkouts iniciados', soma('checkouts')], ['Compras (Meta)', soma('compras_meta')], ['Vendas reais', nVendas],
+  ];
+  const porDia = dias.map((d) => {
+    const inv = gastosMes.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
+    const vs = vendasMes.filter((v) => diaLocal(v.data_venda) === d);
+    const fat = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
+    return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
+  });
+  const ateHoje = porDia.filter((x) => x.d <= hojeStr());
+  const campanhas = {};
+  for (const g of gastosMes) { const k = g.campanha || g.campanha_id; (campanhas[k] ||= { gasto: 0, compras: 0, cliques: 0 }); campanhas[k].gasto += Number(g.gasto); campanhas[k].compras += Number(g.compras_meta) || 0; campanhas[k].cliques += Number(g.cliques_link) || 0; }
+  const fmtN = (n) => new Intl.NumberFormat('pt-BR').format(Math.round(n));
+
+  el.innerHTML = `
+    <div class="grid kpis">
+      <div class="card kpi"><div class="rotulo">Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">Meta Ads · ${gastosMes.length ? `atualizado ${dataBR(gastosMes.map((g) => g.data).sort().pop())}` : 'sem dados no mês'}</div></div>
+      <div class="card kpi"><div class="rotulo">Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket ${R(nVendas ? bruto / nVendas : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">Lucro das vendas − anúncios</div><div class="valor" style="color:${lucro < 0 ? 'var(--bad)' : 'inherit'}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">líquido das vendas (sem taxas e impostos) menos o investimento</div></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head"><div><h2>Dia a dia</h2><p class="muted">Investimento e faturamento bruto</p></div>
+          <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
+        <div id="graf-dia"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Funil do mês</h2><p class="muted">Do anúncio até a venda</p></div></div>
+        <div class="funil">${funil.map(([n, v], i) => { const ant = i ? funil[i - 1][1] : 0; const taxa = i && ant ? v / ant : NaN; return `
+          <div class="funil-linha"><span>${n}</span><b class="num">${fmtN(v)}</b><small class="num">${i ? (isFinite(taxa) ? pct(taxa) : '—') : ''}</small>
+          <div class="trilho"><span style="width:${funil[0][1] ? Math.max(1.5, Math.sqrt(v / funil[0][1]) * 100) : 0}%"></span></div></div>`; }).join('')}</div>
+        <p class="nota">O percentual mostra a conversão em relação à etapa anterior. "Vendas reais" vem da Pagar.me (sem contar o bump do Acesso Vitalício).</p>
+      </div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head"><h2>Por dia</h2></div>
+        <div class="tabela-wrap"><table class="num"><thead><tr><th>Dia</th><th class="r">Investimento</th><th class="r">Vendas</th><th class="r">Faturamento</th><th class="r">ROAS</th></tr></thead>
+        <tbody>${ateHoje.slice().reverse().map((x) => `<tr style="cursor:default"><td>${dataBR(x.d)}</td><td class="r">${R(x.desp)}</td><td class="r">${x.n}</td><td class="r">${R(x.rec)}</td><td class="r">${chipRoas(x.roas)}</td></tr>`).join('') || '<tr><td colspan="5" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Por campanha</h2><span class="muted">gasto do mês</span></div>
+        <div class="tabela-wrap"><table class="num"><thead><tr><th>Campanha</th><th class="r">Gasto</th><th class="r">Compras (Meta)</th><th class="r">CPA (Meta)</th></tr></thead>
+        <tbody>${Object.entries(campanhas).sort((a, b) => b[1].gasto - a[1].gasto).map(([k, c]) => `<tr style="cursor:default"><td class="desc" style="max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(k)}">${esc(k)}</td><td class="r">${R(c.gasto)}</td><td class="r">${c.compras}</td><td class="r">${c.compras ? R(c.gasto / c.compras) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="vazio">Sem dados de campanha neste mês.</td></tr>'}</tbody></table></div>
+      </div>
+    </div>`;
+  graficoBarras(el.querySelector('#graf-dia'), porDia, {
+    aria: 'Investimento e faturamento por dia', cada: 5, semClique: true,
+    rotulo: (x) => x.d.slice(8, 10),
+    tip: (x) => `<div class="t">${dataBRc(x.d)}</div>
+      <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
+      <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
+      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>`,
+  });
 }
 
 /* =========================================================
@@ -793,14 +878,6 @@ function viewCats(el) {
   el.innerHTML = `<div class="grid cols-2">${bloco('despesa', 'Despesas')}${bloco('receita', 'Receitas')}</div>`;
   el.querySelectorAll('[data-nova-cat]').forEach((b) => b.onclick = () => modalCat(null, b.dataset.novaCat));
   el.querySelectorAll('tr[data-cat]').forEach((tr) => tr.onclick = () => modalCat(S.cats.find((c) => c.id === tr.dataset.cat)));
-}
-
-/* =========================================================
-   FUNIL (fase 2)
-   ========================================================= */
-function viewFunil(el) {
-  el.innerHTML = `<div class="card em-breve"><h2>Painel do funil chega na fase 2</h2>
-    <p class="muted">Aqui vão entrar as métricas do funil e das campanhas, lidas das suas planilhas: painel do mês e acumulado mês a mês, cruzando faturamento com custos.</p></div>`;
 }
 
 /* =========================================================
