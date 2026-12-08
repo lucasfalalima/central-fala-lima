@@ -353,19 +353,19 @@ a.link { color: var(--accent); text-decoration: none; }
 @media (max-width: 760px) { .regime-grid { grid-template-columns: 1fr; } }
 
 /* ---------- Ponto de equilíbrio ---------- */
-.eq-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 14px; color: var(--ink-2); }
-.eq-meta b { font-size: 28px; color: var(--ink); letter-spacing: -0.02em; }
-.eq-barra { position: relative; height: 14px; background: var(--surface-2); border-radius: 99px; margin: 12px 0 8px; overflow: visible; }
+.eq-meta { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+.eq-meta b { font-size: 18px; color: var(--ink); letter-spacing: -0.01em; }
+.eq-barra { position: relative; height: 5px; background: var(--surface-2); border-radius: 99px; margin: 12px 0 8px; overflow: visible; }
 .eq-real { position: absolute; left: 0; top: 0; bottom: 0; background: var(--pos); border-radius: 99px; }
-.eq-proj { position: absolute; top: -4px; bottom: -4px; width: 3px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; }
+.eq-proj { position: absolute; top: -3px; bottom: -3px; width: 3px; margin-left: -1.5px; background: var(--ink); border-radius: 2px; }
 .eq-legenda { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
 .eq-legenda i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 .eq-dot-real { background: var(--pos); }
 .eq-dot-proj { background: var(--ink); width: 3px !important; }
-.eq-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-top: 14px; }
-.eq-grid > div { background: var(--surface-2); border-radius: 12px; padding: 11px 13px; }
+.eq-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 12px; }
+.eq-grid > div { background: var(--surface-2); border-radius: 10px; padding: 8px 11px; }
 .eq-grid span { display: block; font-size: 12px; color: var(--ink-2); font-weight: 600; }
-.eq-grid b { display: block; font-size: 19px; letter-spacing: -0.02em; margin: 2px 0; }
+.eq-grid b { display: block; font-size: 15px; letter-spacing: -0.02em; margin: 2px 0; }
 .eq-grid small { color: var(--ink-2); font-size: 11px; }
 .num.pos, b.pos { color: var(--pos); }
 b.neg { color: var(--bad); }
