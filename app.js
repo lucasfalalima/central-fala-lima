@@ -56,7 +56,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [], vendas: [],
+  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [],
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -139,8 +139,9 @@ async function carregar() {
       buscarTudo('recorrencias', 'descricao'),
       buscarTudo('contas', 'nome'),
       buscarTudo('vendas', 'data_venda'),
+      buscarTudo('recebiveis', 'data_pagamento'),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis });
     render();
   } catch (e) {
     console.error(e);
@@ -188,12 +189,17 @@ function previstos() {
   for (const m of meses) {
     const vs = vendasDoMes(m);
     const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
-    const liquido = vs.reduce((t, v) => t + Number(v.valor_bruto) - custoVenda(v), 0);
     const m1 = somaMes(m, 1);
     const add = (o) => { if (o.vencimento >= hoje && !temRef(o.ref_externa) && o.valor > 0) out.push({ ...o, id: `v:${o.ref_externa}`, virtual: true, pagamento: null }); };
-    add({ tipo: 'receita', descricao: `Repasse Pagar.me (vendas de ${nomeMesC(m)})`, valor: liquido, vencimento: primeiroDiaUtil(m1), competencia: inicioMes(m), categoria_id: null, ref_externa: `repasse:${m}`, origem: 'repasse', forma: 'Transferência' });
     add({ tipo: 'despesa', descricao: `PIS ${nomeMesC(m)} (calculado)`, valor: bruto * ALIQ.pis, vencimento: diaUtilAte(`${m1}-25`), competencia: inicioMes(m), categoria_id: cImp, ref_externa: `darf:pis:${m}`, forma: 'DARF' });
     add({ tipo: 'despesa', descricao: `COFINS ${nomeMesC(m)} (calculado)`, valor: bruto * ALIQ.cofins, vencimento: diaUtilAte(`${m1}-25`), competencia: inicioMes(m), categoria_id: cImp, ref_externa: `darf:cofins:${m}`, forma: 'DARF' });
+  }
+  // Repasse automático do 1º dia útil: tudo que a Pagar.me libera no mês anterior (calendário real de recebíveis)
+  const porMes = {};
+  for (const r of S.recebiveis) { const m = r.data_pagamento.slice(0, 7); porMes[m] = (porMes[m] || 0) + Number(r.valor) - Number(r.taxa) - Number(r.taxa_antecipacao); }
+  for (const [m, liq] of Object.entries(porMes)) {
+    const ref = `repasse:${m}`, venc = primeiroDiaUtil(somaMes(m, 1));
+    if (venc >= hoje && !temRef(ref) && liq > 0) out.push({ id: `v:${ref}`, virtual: true, tipo: 'receita', descricao: `Repasse Pagar.me (liberado em ${nomeMesC(m)})`, valor: liq, vencimento: venc, competencia: inicioMes(m), categoria_id: null, ref_externa: ref, origem: 'repasse', forma: 'Transferência', pagamento: null });
   }
   // IRPJ e CSLL por trimestre
   const tris = {};
@@ -610,7 +616,7 @@ function viewPagar(el) {
   ];
   const linhas = (arr) => arr.map((l) => {
     if (l.virtual) return `<tr data-virtual="${l.id}"><td class="num">${dataBRc(l.vencimento)}</td>
-      <td class="desc">${esc(l.descricao)}<small>${l.tipo === 'receita' ? 'Previsto pelas vendas do mês' : 'Calculado pelas vendas · registre o valor da guia quando chegar'}</small></td>
+      <td class="desc">${esc(l.descricao)}<small>${l.tipo === 'receita' ? 'Calendário de recebíveis da Pagar.me · registre o valor quando cair no Inter' : 'Calculado pelas vendas · registre o valor da guia quando chegar'}</small></td>
       <td><span class="chip neutro">≈ Previsto</span></td>
       <td class="r num">${R(l.valor)}</td>
       <td class="r"><button type="button" class="btn btn-sm" data-registrar="${l.id}">Registrar</button></td></tr>`;
