@@ -177,8 +177,12 @@ const ALIQ = { pis: 0.0065, cofins: 0.03, irpj: 0.048, csll: 0.0288 };
 const ALIQ_TOTAL = ALIQ.pis + ALIQ.cofins + ALIQ.irpj + ALIQ.csll; // 11,33%
 const mesVenda = (v) => mesDe(diaLocal(v.data_venda));
 const vendasDoMes = (m) => S.vendas.filter((v) => v.status === 'paid' && mesVenda(v) === m);
+// Desempenho e resultado fecham até ontem: o dia de hoje só entra depois da meia-noite
+const ontemStr = () => somaDias(hojeStr(), -1);
+const vendasFechadas = (m) => vendasDoMes(m).filter((v) => diaLocal(v.data_venda) <= ontemStr());
+const gastosFechados = (m) => S.gastos.filter((g) => g.data.slice(0, 7) === m && g.data <= ontemStr());
 // Vendas do mês que foram estornadas ou contestadas depois (contam pelo mês da venda; já ficam fora do faturamento)
-const reembolsosDoMes = (m) => S.vendas.filter((v) => v.status !== 'paid' && mesVenda(v) === m);
+const reembolsosDoMes = (m) => S.vendas.filter((v) => v.status !== 'paid' && mesVenda(v) === m && diaLocal(v.data_venda) <= ontemStr());
 const custoVenda = (v) => Number(v.taxa_gateway) + Number(v.taxa_antecipacao);
 const impostoVenda = (v) => Number(v.valor_bruto) * ALIQ_TOTAL;
 const catNome = (nome, tipo = 'despesa') => S.cats.find((c) => c.nome === nome && c.tipo === tipo)?.id;
@@ -249,7 +253,7 @@ function resumo(mes, regime = S.regime) {
   const r = { bruta: 0, deducoes: 0, despesas: 0, fixas: 0, variaveis: 0, porCat: {}, porCatRec: {}, taxasVenda: 0, impostosVenda: 0, nVendas: 0 };
   if (regime !== 'caixa') {
     const cTax = catNome('Taxas de venda'), cImp = catNome('Impostos');
-    for (const v of vendasDoMes(mes)) {
+    for (const v of vendasFechadas(mes)) {
       const b = Number(v.valor_bruto), tx = custoVenda(v), im = impostoVenda(v);
       r.bruta += b; r.nVendas++;
       r.porCatRec[v.categoria_id] = (r.porCatRec[v.categoria_id] || 0) + b;
@@ -462,7 +466,7 @@ function blocoRegimes(mes) {
   const anuais = anuaisDoMes(mes);
   const somaAnuais = anuais.reduce((t, a) => t + a.v, 0);
   const cartaoMes = S.lanc.filter((l) => l.tipo === 'despesa' && l.forma === CARTAO && mesDe(l.competencia) === mes && !l.rateio_meses).reduce((t, l) => t + Number(l.valor), 0);
-  const vendasMes = rc.nVendas ? vendasDoMes(mes).reduce((t, v) => t + Number(v.valor_bruto), 0) : 0;
+  const vendasMes = rc.nVendas ? vendasFechadas(mes).reduce((t, v) => t + Number(v.valor_bruto), 0) : 0;
   const motivos = [];
   if (vendasMes) motivos.push(`<li><b>Vendas de ${nomeMesC(mes)} (${Rk(vendasMes)})</b> contam no resultado na data da venda, mas a Pagar.me só repassa para a Inter no 1º dia útil do mês seguinte.</li>`);
   if (cartaoMes) motivos.push(`<li><b>Despesas no cartão (${Rk(cartaoMes)})</b> pertencem a ${nomeMesC(mes)}, mas só saem da conta quando a fatura é paga, no dia ${DIA_FATURA} do mês seguinte.</li>`);
@@ -567,14 +571,14 @@ function projecaoMes(m) {
   const hoje = hojeStr();
   const total = diasDoMes(m).length;
   const corrente = mesDe(hoje) === m;
-  const passados = corrente ? Number(hoje.slice(8, 10)) : (m < mesDe(hoje) ? total : 0);
+  const passados = corrente ? Number(hoje.slice(8, 10)) - 1 : (m < mesDe(hoje) ? total : 0); // dias completos
   const fator = passados ? total / passados : 0;
-  const vs = vendasDoMes(m);
+  const vs = vendasFechadas(m);
   const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
   const gateway = vs.reduce((t, v) => t + custoVenda(v), 0);
   const impostos = vs.reduce((t, v) => t + impostoVenda(v), 0);
   const custosVenda = gateway + impostos;
-  const invest = S.gastos.filter((g) => g.data.slice(0, 7) === m).reduce((t, g) => t + Number(g.gasto), 0);
+  const invest = gastosFechados(m).reduce((t, g) => t + Number(g.gasto), 0);
   // Custos fixos e operacionais: despesas do mês (competência), sem tráfego e sem impostos/taxas calculados das vendas
   const cb = catById();
   let fixos = 0;
@@ -615,7 +619,7 @@ function equilibrio(p, nVendas) {
   const meta = margem > 0 ? p.real.fixos / margem : Infinity;
   const ticket = nVendas ? p.real.bruto / nVendas : NaN;
   const falta = Math.max(0, meta - p.real.bruto);
-  const restantes = p.corrente ? p.total - p.passados + 1 : 0;                        // inclui hoje
+  const restantes = p.corrente ? p.total - p.passados : 0;                            // de hoje até o fim do mês
   const ritmo = p.passados ? p.real.bruto / p.passados : 0;
   const roasMin = p.proj.invest ? (p.proj.fixos / p.proj.invest + 1) / (1 - c) : NaN;
   const diaEmpate = ritmo && isFinite(meta) ? Math.ceil(meta / ritmo) : Infinity;
@@ -654,8 +658,8 @@ function blocoEquilibrio(p, nVendas) {
 
 function viewPerformance(el) {
   const m = S.mes;
-  const gastosMes = S.gastos.filter((g) => g.data.slice(0, 7) === m);
-  const vendasMes = vendasDoMes(m);
+  const gastosMes = gastosFechados(m);
+  const vendasMes = vendasFechadas(m);
   const invest = gastosMes.reduce((t, g) => t + Number(g.gasto), 0);
   const bruto = vendasMes.reduce((t, v) => t + Number(v.valor_bruto), 0);
   const liqVendas = vendasMes.reduce((t, v) => t + Number(v.valor_bruto) - custoVenda(v) - impostoVenda(v), 0);
@@ -686,7 +690,7 @@ function viewPerformance(el) {
   const primeiroMes = [...S.vendas.map(mesVenda), ...S.gastos.map((g) => g.data.slice(0, 7))].sort()[0] || mesDe(hojeStr());
   const mesesHist = [];
   for (let mm = mesDe(hojeStr()); mm >= primeiroMes; mm = somaMes(mm, -1)) {
-    const vs = vendasDoMes(mm);
+    const vs = vendasFechadas(mm);
     const pm = projecaoMes(mm);
     const trafLanc = S.lanc.filter((l) => l.tipo === 'despesa' && mesDe(l.competencia) === mm && catById()[l.categoria_id]?.nome === 'Tráfego pago').reduce((t, l) => t + Number(l.valor), 0);
     const invest = pm.real.invest || trafLanc;
@@ -698,7 +702,8 @@ function viewPerformance(el) {
   const linhaProj = (rot, a, b, neg = false, forte = false) => `<tr style="cursor:default"${forte ? ' class="linha-total"' : ''}><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(a))}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(b))}</td></tr>`;
 
   el.innerHTML = `
-    <div class="grid kpis">
+    ${p.corrente ? `<div class="regime-aviso fechado">📌 Números fechados até ontem, <b>${dataBRc(ontemStr())}</b>. As vendas de hoje já aparecem em <a href="#vendas" class="link">Vendas</a> e entram aqui depois da meia-noite.</div>` : ''}
+    <div class="grid kpis${p.corrente ? ' mt' : ''}">
       <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
       <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
       <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
@@ -708,9 +713,9 @@ function viewPerformance(el) {
 
     <div class="grid cols-2 mt">
       <div class="card">
-        <div class="card-head"><div><h2>📊 Resultado do mês</h2><p class="muted">${p.corrente ? `Projeção no ritmo dos primeiros ${p.passados} de ${p.total} dias` : 'Mês fechado'}</p></div></div>
+        <div class="card-head"><div><h2>📊 Resultado do mês</h2><p class="muted">${p.corrente ? (p.passados ? `Projeção no ritmo dos ${p.passados} dias fechados de ${p.total}` : 'O primeiro dia do mês fecha à meia-noite') : 'Mês fechado'}</p></div></div>
         <div class="tabela-wrap"><table class="num">
-          <thead><tr><th></th><th class="r">Até hoje</th><th class="r">${p.corrente ? 'Projeção do mês' : 'Total'}</th></tr></thead>
+          <thead><tr><th></th><th class="r">${p.corrente ? 'Até ontem' : 'Realizado'}</th><th class="r">${p.corrente ? 'Projeção do mês' : 'Total'}</th></tr></thead>
           <tbody>
             ${linhaProj('Faturamento bruto', p.real.bruto, p.proj.bruto)}
             ${linhaProj('Gateway (Pagar.me)', p.real.gateway, p.proj.gateway, true)}
@@ -773,11 +778,12 @@ function viewPerformance(el) {
    CAMPANHAS (Meta Ads)
    ========================================================= */
 function periodoAds() {
-  const hoje = hojeStr();
-  if (S.adsPeriodo === '7d') return { ini: somaDias(hoje, -6), fim: hoje, rot: 'últimos 7 dias' };
-  if (S.adsPeriodo === 'ontem') return { ini: somaDias(hoje, -1), fim: somaDias(hoje, -1), rot: 'ontem' };
-  if (S.adsPeriodo === 'hoje') return { ini: hoje, fim: hoje, rot: 'hoje (parcial)' };
-  return { ini: inicioMes(S.mes), fim: fimMes(S.mes), rot: nomeMes(S.mes) };
+  const hoje = hojeStr(), ontem = ontemStr();
+  if (S.adsPeriodo === '7d') return { ini: somaDias(ontem, -6), fim: ontem, rot: 'últimos 7 dias fechados' };
+  if (S.adsPeriodo === 'ontem') return { ini: ontem, fim: ontem, rot: 'ontem' };
+  if (S.adsPeriodo === 'hoje') return { ini: hoje, fim: hoje, rot: 'hoje (parcial, ainda em andamento)' };
+  const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
+  return { ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes) };
 }
 function somaAds(rows) {
   const t = { gasto: 0, impressoes: 0, cliques: 0, lpv: 0, checkouts: 0, compras: 0, valor: 0, v3: 0, tp: 0 };
@@ -915,11 +921,11 @@ function viewAds(el) {
 // Sugestões a partir dos dados reais: anúncios dos dias com gasto registrado nos últimos 30 dias,
 // conversões e preços dos últimos 60 dias, custos fixos do mês atual (competência, anuais divididas).
 function sugestoesSim() {
-  const hoje = hojeStr(), d30 = somaDias(hoje, -29), d60 = somaDias(hoje, -59);
+  const hoje = ontemStr(), d30 = somaDias(hoje, -29), d60 = somaDias(hoje, -59); // janelas fechadas até ontem
   const diasAds = new Set(S.gastos.filter((g) => g.data >= d30 && g.data <= hoje && Number(g.gasto) > 0).map((g) => g.data));
   const investAds = S.gastos.filter((g) => diasAds.has(g.data)).reduce((t, g) => t + Number(g.gasto), 0);
   const taeAds = S.vendas.filter((v) => v.status === 'paid' && diasAds.has(diaLocal(v.data_venda)) && ehTAE(v)).length;
-  const v60 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d60);
+  const v60 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d60 && diaLocal(v.data_venda) <= hoje);
   const tae = v60.filter(ehTAE), nT = tae.length;
   const nB = v60.filter(temBump).length, nU = v60.filter(temUpsell).length;
   const brutoTot = v60.reduce((t, v) => t + Number(v.valor_bruto), 0);
@@ -928,7 +934,7 @@ function sugestoesSim() {
   const p = projecaoMes(mesAtual);
   const cPro = catNome('Pró-labore e retiradas');
   const pro = S.lanc.filter((l) => l.tipo === 'despesa' && l.categoria_id === cPro).reduce((t, l) => t + valorComp(l, mesAtual), 0);
-  const outros30 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d30).reduce((t, v) => t + valorDe([v], 'outro'), 0);
+  const outros30 = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= d30 && diaLocal(v.data_venda) <= hoje).reduce((t, v) => t + valorDe([v], 'outro'), 0);
   const dias = diasAds.size;
   return {
     invest: { v: dias ? Math.round(investAds / dias * 30) : 0, fonte: dias ? `média de ${R(investAds / dias)}/dia nos ${dias} dias com anúncios` : 'sem dados de anúncios' },
