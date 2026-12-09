@@ -177,6 +177,8 @@ const ALIQ = { pis: 0.0065, cofins: 0.03, irpj: 0.048, csll: 0.0288 };
 const ALIQ_TOTAL = ALIQ.pis + ALIQ.cofins + ALIQ.irpj + ALIQ.csll; // 11,33%
 const mesVenda = (v) => mesDe(diaLocal(v.data_venda));
 const vendasDoMes = (m) => S.vendas.filter((v) => v.status === 'paid' && mesVenda(v) === m);
+// Vendas do mês que foram estornadas ou contestadas depois (contam pelo mês da venda; já ficam fora do faturamento)
+const reembolsosDoMes = (m) => S.vendas.filter((v) => v.status !== 'paid' && mesVenda(v) === m);
 const custoVenda = (v) => Number(v.taxa_gateway) + Number(v.taxa_antecipacao);
 const impostoVenda = (v) => Number(v.valor_bruto) * ALIQ_TOTAL;
 const catNome = (nome, tipo = 'despesa') => S.cats.find((c) => c.nome === nome && c.tipo === tipo)?.id;
@@ -669,6 +671,8 @@ function viewPerformance(el) {
   const outros = {};
   for (const v of vendasMes) if (!ehTAE(v) && !temBump(v) && !temUpsell(v)) { const k = (catById()[v.categoria_id]?.nome) || v.produto || 'Outros'; (outros[k] ||= { n: 0, b: 0 }); outros[k].n++; outros[k].b += Number(v.valor_bruto); }
   const somaB = (arr) => arr.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const reemb = reembolsosDoMes(m);
+  const taxaReemb = (nR, nV) => (nR + nV ? pct(nR / (nR + nV)) : '—');
   const linhaProd = (cor, nome, n, b, conv) => `<tr style="cursor:default"><td>${bolinha(cor, nome)}${esc(nome)}</td><td class="r">${n}</td><td class="r">${conv ?? ''}</td><td class="r">${R(b)}</td></tr>`;
 
   const dias = diasDoMes(m);
@@ -686,7 +690,8 @@ function viewPerformance(el) {
     const pm = projecaoMes(mm);
     const trafLanc = S.lanc.filter((l) => l.tipo === 'despesa' && mesDe(l.competencia) === mm && catById()[l.categoria_id]?.nome === 'Tráfego pago').reduce((t, l) => t + Number(l.valor), 0);
     const invest = pm.real.invest || trafLanc;
-    const r = { m: mm, parcial: mm === mesDe(hojeStr()), invest, bruto: pm.real.bruto, n: vs.filter((v) => !ehBump(v)).length, tae: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length, gateway: pm.real.gateway, impostos: pm.real.impostos, fixos: pm.real.fixos };
+    const rb = reembolsosDoMes(mm);
+    const r = { m: mm, parcial: mm === mesDe(hojeStr()), nReemb: rb.length, nCob: vs.length, vReemb: rb.reduce((t, v) => t + Number(v.valor_bruto), 0), invest, bruto: pm.real.bruto, n: vs.filter((v) => !ehBump(v)).length, tae: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length, gateway: pm.real.gateway, impostos: pm.real.impostos, fixos: pm.real.fixos };
     r.resultado = r.bruto - r.gateway - r.impostos - r.invest - r.fixos;
     mesesHist.push(r);
   }
@@ -725,8 +730,9 @@ function viewPerformance(el) {
             ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, valorDe(vendasMes, 'bump'), pctOuTraco(bump.length, tae.length))}
             ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, valorDe(vendasMes, 'upsell'), pctOuTraco(upsell.length, tae.length))}
             ${Object.entries(outros).map(([k, o]) => linhaProd(/mentoria/i.test(k) ? '#8b5cf6' : '#a0a0a0', k, o.n, o.b)).join('')}
+            <tr style="cursor:default" class="linha-reemb"><td>${bolinha('#e5484d', 'Reembolso')}Reembolsos e chargebacks</td><td class="r">${reemb.length}</td><td class="r" title="Pedidos estornados ÷ pedidos do mês">${taxaReemb(reemb.length, vendasMes.length)}</td><td class="r neg">${reemb.length ? '−' + R(somaB(reemb)) : R(0)}</td></tr>
           </tbody></table></div>
-        <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha.</p>
+        <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha. Reembolsos contam no mês da venda e já estão fora do faturamento; o % é sobre os pedidos do mês.</p>
       </div>
     </div>
 
@@ -739,17 +745,18 @@ function viewPerformance(el) {
     <div class="card mt">
       <div class="card-head"><div><h2>🗓️ Mês a mês</h2><p class="muted">Desempenho e resultado de cada mês</p></div></div>
       <div class="tabela-wrap"><table class="num tabela-meses">
-        <thead><tr><th>Mês</th><th class="r">Investimento</th><th class="r">Faturamento</th><th class="r">Vendas</th><th class="r">Ticket médio</th><th class="r">ROAS</th><th class="r">CPA</th><th class="r">Bump</th><th class="r">Upsell</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Custos fixos</th><th class="r">Resultado</th><th class="r">Margem</th></tr></thead>
+        <thead><tr><th>Mês</th><th class="r">Investimento</th><th class="r">Faturamento</th><th class="r">Vendas</th><th class="r">Ticket médio</th><th class="r">ROAS</th><th class="r">CPA</th><th class="r">Bump</th><th class="r">Upsell</th><th class="r">🔴 Reembolsos</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Custos fixos</th><th class="r">Resultado</th><th class="r">Margem</th></tr></thead>
         <tbody>${mesesHist.map((x) => `<tr style="cursor:pointer" data-mes-hist="${x.m}"${x.m === m ? ' class="mes-atual"' : ''}>
           <td>${nomeMesC(x.m)}${x.parcial ? ' <span class="muted">(parcial)</span>' : ''}</td>
           <td class="r">${R(x.invest)}</td><td class="r">${R(x.bruto)}</td><td class="r">${x.n}</td><td class="r">${Rn(x.n ? x.bruto / x.n : NaN)}</td>
           <td class="r">${chipRoas(x.invest ? x.bruto / x.invest : NaN)}</td><td class="r">${Rn(x.n && x.invest ? x.invest / x.n : NaN)}</td>
           <td class="r">${pctOuTraco(x.bump, x.tae)}</td><td class="r">${pctOuTraco(x.upsell, x.tae)}</td>
+          <td class="r" title="${x.nReemb} pedido(s) estornado(s)">${x.vReemb ? `<span class="neg">−${R(x.vReemb)}</span> <span class="muted">${pctOuTraco(x.nReemb, x.nCob + x.nReemb)}</span>` : '—'}</td>
           <td class="r">−${R(x.gateway)}</td><td class="r">−${R(x.impostos)}</td><td class="r">${x.fixos ? '−' + R(x.fixos) : '—'}</td>
           <td class="r ${!x.fixos ? '' : x.resultado < 0 ? 'neg' : 'pos'}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
           <td class="r">${x.fixos && x.bruto ? pct(x.resultado / x.bruto) : '—'}</td></tr>`).join('')}</tbody>
       </table></div>
-      <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
+      <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Reembolsos = valor estornado das vendas do mês (já fora do faturamento) e % dos pedidos. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
     </div>`;
   el.querySelectorAll('[data-mes-hist]').forEach((tr) => tr.onclick = () => { S.mes = tr.dataset.mesHist; render(); window.scrollTo(0, 0); });
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
