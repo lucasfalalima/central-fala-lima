@@ -390,6 +390,22 @@ b.neg { color: var(--bad); }
 .fn-aviso { color: var(--bad); font-weight: 700; }
 .fn-alerta .fn-info { border-bottom-color: var(--bad); }
 @media (max-width: 760px) { .fn-linha { grid-template-columns: minmax(0, 1fr); gap: 4px; } .fn-faixa { height: 52px; } }
+/* Funil completo (anúncio → VSL → venda) */
+.funil-vsl { gap: 2px; }
+.fn-grupo { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px; padding-bottom: 4px; font-weight: 650; font-size: 13px; border-bottom: 2px solid; }
+.fn-grupo:first-child { margin-top: 0; }
+.fn-grupo small { font-weight: 500; color: var(--ink-3); font-size: 11px; }
+.fn-g-meta { border-color: #7fb1ee; }
+.fn-g-vsl { border-color: #9071ea; }
+.fn-g-compra { border-color: #3fae6a; }
+.funil-vsl .fn-faixa { height: 50px; }
+.fn-saiu { color: var(--ink-3); }
+.fn-bom { color: var(--ok); font-weight: 700; }
+.graf-ret { width: 100%; height: auto; display: block; }
+.graf-ret .eixo { font-size: 11px; fill: var(--ink-3); font-family: var(--font); }
+.tabela-leads td:first-child { color: var(--ink-2); }
+.tabela-leads .chip { font-size: 12px; }
+
 
 /* ---------- Simulador ---------- */
 .sim-cenarios { display: flex; gap: 8px; flex-wrap: wrap; }
