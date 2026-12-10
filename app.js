@@ -56,8 +56,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
    ========================================================= */
 const S = {
   user: null,
-  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [], ads: [],
-  adsPeriodo: 'mes',
+  cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [], ads: [], vsl: [],
+  adsPeriodo: 'mes', funPeriodo: 'mes',
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -90,6 +90,7 @@ const VIEWS = [
   { id: 'fin', nome: 'Financeiro', icon: 'fin' },
   { id: 'vendas', nome: 'Vendas', icon: 'vendas' },
   { id: 'ads', nome: 'Campanhas', icon: 'ads' },
+  { id: 'funil', nome: 'Funil', icon: 'funil' },
   { id: 'sim', nome: 'Simulador', icon: 'sim' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
   { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
@@ -124,10 +125,10 @@ const esconderTip = () => tip.classList.remove('on');
 /* =========================================================
    Dados
    ========================================================= */
-async function buscarTudo(tabela, ordem) {
+async function buscarTudo(tabela, ordem, cols = '*') {
   const out = [];
   for (let i = 0; ; i += 1000) {
-    const { data, error } = await sb.from(tabela).select('*').order(ordem).range(i, i + 999);
+    const { data, error } = await sb.from(tabela).select(cols).order(ordem).range(i, i + 999);
     if (error) throw error;
     out.push(...data);
     if (data.length < 1000) break;
@@ -139,7 +140,7 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
@@ -149,8 +150,9 @@ async function carregar() {
       buscarTudo('gastos_ads', 'data'),
       buscarTudo('notas', 'emissao'),
       buscarTudo('ads_diario', 'data'),
+      buscarTudo('vsl_diario', 'data', 'data,lead,views,plays,minuto1,engajamento,pitch,cliques,conversoes,receita,curva,atualizado_em,dur:raw->video_duration,pt:raw->pitch_time').catch((e) => { console.warn('vsl_diario', e); return []; }),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl });
     render();
   } catch (e) {
     console.error(e);
@@ -337,13 +339,14 @@ function render() {
   document.getElementById('titulo').textContent = v.nome;
   document.getElementById('mes-label').textContent = nomeMes(S.mes);
   document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
-  const usaMes = ['geral', 'fin', 'lanc', 'vendas', 'ads'].includes(S.view);
+  const usaMes = ['geral', 'fin', 'lanc', 'vendas', 'ads', 'funil'].includes(S.view);
   const usaRegime = S.view === 'fin';
   document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
     geral: 'Faturamento, investimento, vendas por produto e o resultado projetado do mês.',
     ads: 'Desempenho do Meta Ads por campanha e por anúncio.',
+    funil: 'Do anúncio até a venda, passando por cada etapa da VSL (VTurb).',
     sim: 'Teste cenários antes de decidir: verba, custo por venda, bump, upsell e pró-labore.',
     fin: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
@@ -355,7 +358,7 @@ function render() {
   };
   document.getElementById('subtitulo').textContent = sub[S.view];
   const el = document.getElementById('view');
-  ({ geral: viewPerformance, sim: viewSim, fin: viewGeral, vendas: viewVendas, ads: viewAds, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
+  ({ geral: viewPerformance, sim: viewSim, fin: viewGeral, vendas: viewVendas, ads: viewAds, funil: viewFunil, lanc: viewLanc, pagar: viewPagar, rec: viewRec, proj: viewProj, cats: viewCats })[S.view](el);
 }
 
 /* =========================================================
@@ -667,6 +670,8 @@ function viewPerformance(el) {
   const roas = invest ? bruto / invest : NaN;
   const lucro = liqVendas - invest;
   const p = projecaoMes(m);
+  // Lucro líquido: tudo descontado; no mês corrente, os custos fixos entram proporcionais aos dias fechados
+  const lucroLiq = p.corrente ? p.real.bruto - p.real.custosVenda - p.real.invest - (p.total ? p.real.fixos * p.passados / p.total : 0) : p.real.resultado;
 
   // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
   const tae = vendasMes.filter(ehTAE);
@@ -707,7 +712,7 @@ function viewPerformance(el) {
       <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
       <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
       <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
-      <div class="card kpi"><div class="rotulo">📈 Lucro das vendas − anúncios</div><div class="valor ${lucro < 0 ? 'neg' : lucro > 0 ? 'pos' : ''}">${lucro < 0 ? '−' : ''}${R(Math.abs(lucro))}</div><div class="det">depois de gateway e impostos, antes dos custos fixos</div></div>
+      <div class="card kpi"><div class="rotulo">💵 Lucro líquido${p.corrente ? ' até ontem' : ''}</div><div class="valor ${lucroLiq < 0 ? 'neg' : lucroLiq > 0 ? 'pos' : ''}">${lucroLiq < 0 ? '−' : '+'}${R(Math.abs(lucroLiq))}</div><div class="det">${p.corrente ? `Projeção do mês: <b class="${p.proj.resultado < 0 ? 'neg' : 'pos'}">${p.proj.resultado < 0 ? '−' : '+'}${R(Math.abs(p.proj.resultado))}</b>` : 'resultado do mês fechado'}</div><div class="det">${p.corrente ? `depois de tudo · fixos proporcionais a ${p.passados} de ${p.total} dias` : 'depois de anúncios, gateway, impostos e custos fixos'}</div></div>
     </div>
     ${blocoEquilibrio(p, nVendas)}
 
@@ -913,6 +918,251 @@ function viewAds(el) {
       </div>
     </div>`;
   el.querySelectorAll('#ads-per button').forEach((b) => b.onclick = () => { S.adsPeriodo = b.dataset.p; render(); });
+}
+
+/* =========================================================
+   FUNIL: do anúncio à venda, passando pela VSL (VTurb)
+   ========================================================= */
+const LEADS_VSL = { A: '#2f7de1', D: '#8b5cf6', B: '#f2b705' };
+function periodoFunil() {
+  const ontem = ontemStr(), p = S.funPeriodo || 'mes';
+  if (p === '7d') return { ini: somaDias(ontem, -6), fim: ontem, rot: 'últimos 7 dias' };
+  if (p === 'ontem') return { ini: ontem, fim: ontem, rot: 'ontem' };
+  const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
+  return { ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes) };
+}
+function anteriorFunil(per) {
+  const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
+  if ((S.funPeriodo || 'mes') === 'mes') {
+    const m = somaMes(S.mes, -1), ini = inicioMes(m);
+    let fim = somaDias(ini, dias - 1); if (fim > fimMes(m)) fim = fimMes(m);
+    return { ini, fim, rot: fim === fimMes(m) ? nomeMesC(m) : `1 a ${fim.slice(8)} de ${nomeMesC(m)}` };
+  }
+  return { ini: somaDias(per.ini, -dias), fim: somaDias(per.ini, -1), rot: dias === 1 ? 'dia anterior' : `${dias} dias anteriores` };
+}
+function somaVsl(rows) {
+  const t = { views: 0, plays: 0, m1: 0, pitch: 0, cliques: 0, conv: 0, receita: 0, engP: 0, dias: new Set() };
+  for (const r of rows) {
+    t.views += r.views || 0; t.plays += r.plays || 0; t.m1 += r.minuto1 || 0; t.pitch += r.pitch || 0;
+    t.cliques += r.cliques || 0; t.conv += r.conversoes || 0; t.receita += Number(r.receita) || 0;
+    t.engP += (Number(r.engajamento) || 0) * (r.plays || 0);
+    if (r.plays) t.dias.add(r.data);
+  }
+  t.eng = t.plays ? t.engP / t.plays / 100 : NaN;
+  t.playRate = t.views ? t.plays / t.views : NaN;
+  t.ret1 = t.plays ? t.m1 / t.plays : NaN;
+  t.pitchRate = t.plays ? t.pitch / t.plays : NaN;
+  t.clickRate = t.pitch ? t.cliques / t.pitch : NaN;
+  t.rpv = t.views ? t.receita / t.views : NaN;
+  return t;
+}
+function dadosFunil(ini, fim) {
+  const ads = somaAds(S.ads.filter((r) => r.data >= ini && r.data <= fim));
+  const vsl = somaVsl(S.vsl.filter((r) => r.data >= ini && r.data <= fim));
+  const vs = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= ini && diaLocal(v.data_venda) <= fim);
+  return {
+    ads, vsl, vendas: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length,
+    bruto: vs.reduce((t, v) => t + Number(v.valor_bruto), 0),
+  };
+}
+// Semáforo das taxas que já têm régua (as mesmas do boletim)
+function farol(chave, v) {
+  const r = { ctr: [0.025, 0.018], ckClique: [0.07, 0.05], ckVenda: [0.25, 0.15] }[chave];
+  if (!r || !isFinite(v)) return '';
+  const [bom, ok] = r;
+  return v >= bom ? '🟢' : v >= ok ? '🟡' : '🔴';
+}
+function etapasFunil(f) {
+  const a = f.ads, v = f.vsl;
+  return [
+    { g: 'meta', n: 'Impressões', v: a.impressoes, custo: ['CPM', a.cpm] },
+    { g: 'meta', n: 'Cliques no anúncio', v: a.cliques, tx: a.impressoes ? a.cliques / a.impressoes : NaN, rot: 'CTR', sub: 'das impressões', farol: 'ctr', custo: ['CPC', a.cpc] },
+    { g: 'meta', n: 'Chegaram na página', v: a.lpv, tx: a.cliques ? a.lpv / a.cliques : NaN, rot: 'Connect rate', sub: 'dos cliques carregaram a página' },
+    { g: 'vsl', n: 'Carregaram a VSL', v: v.views, sub0: 'inclui visitas de fora dos anúncios' },
+    { g: 'vsl', n: 'Deram play', v: v.plays, tx: v.playRate, rot: 'Play rate', sub: 'de quem carregou o vídeo' },
+    { g: 'vsl', n: 'Passaram do 1º minuto', v: v.m1, tx: v.ret1, rot: 'Retenção 1º min', sub: 'de quem deu play' },
+    { g: 'vsl', n: 'Chegaram ao pitch', v: v.pitch, tx: v.pitchRate, rot: 'Pitch', sub: 'de quem deu play' },
+    { g: 'vsl', n: 'Clicaram no botão', v: v.cliques, tx: v.clickRate, rot: 'Clique no botão', sub: 'de quem viu o pitch' },
+    { g: 'compra', n: 'Iniciaram o checkout', v: a.checkouts, tx: a.cliques ? a.checkouts / a.cliques : NaN, rot: 'Clique → checkout', sub: 'dos cliques no anúncio', farol: 'ckClique', custo: ['por checkout', a.checkouts ? a.gasto / a.checkouts : NaN] },
+    { g: 'compra', n: 'Vendas do TAE', v: f.vendas, tx: a.checkouts ? f.vendas / a.checkouts : NaN, rot: 'Checkout → venda', sub: 'dos checkouts viraram venda', farol: 'ckVenda', custo: ['CPA', f.vendas ? a.gasto / f.vendas : NaN] },
+  ];
+}
+const GRUPOS_FUNIL = {
+  meta: { rot: '📣 Anúncio', fonte: 'Meta Ads', cores: ['#cfe2fa', '#a9cbf5', '#7fb1ee'] },
+  vsl: { rot: '🎬 VSL', fonte: 'VTurb', cores: ['#ddd3fb', '#c6b5f7', '#ab93f1', '#9071ea', '#7651df'] },
+  compra: { rot: '🛒 Compra', fonte: 'Meta + Pagar.me', cores: ['#3fae6a', '#1f8a4c'] },
+};
+function funilVSL(f, fa, rotAnt) {
+  const et = etapasFunil(f), ant = etapasFunil(fa);
+  et.forEach((e, i) => {
+    e.txAnt = ant[i].tx;
+    e.var = isFinite(e.tx) && isFinite(e.txAnt) && e.txAnt > 0 ? e.tx / e.txAnt - 1 : NaN;
+  });
+  const pior = et.filter((e) => isFinite(e.var) && e.var < -0.1).sort((a, b) => a.var - b.var)[0];
+  const melhor = et.filter((e) => isFinite(e.var) && e.var > 0.1).sort((a, b) => b.var - a.var)[0];
+  // Larguras em escala log, sempre afunilando (os números mostrados são os reais)
+  const topo = Math.log10((et[0].v || 1) + 1);
+  let ultima = 100;
+  const larg = et.map((e) => { const w = Math.min(ultima, 24 + 76 * (topo ? Math.log10((e.v || 0) + 1) / topo : 0)); ultima = w; return w; });
+  let html = '', gAtual = '', idx = {};
+  et.forEach((e, i) => {
+    const G = GRUPOS_FUNIL[e.g];
+    if (e.g !== gAtual) {
+      gAtual = e.g;
+      html += `<div class="fn-grupo fn-g-${e.g}"><span>${G.rot}</span><small>${G.fonte}</small></div>`;
+    }
+    idx[e.g] = (idx[e.g] ?? -1) + 1;
+    const cor = G.cores[Math.min(idx[e.g], G.cores.length - 1)];
+    const w1 = larg[i], w2 = i < et.length - 1 ? larg[i + 1] : w1 * 0.86;
+    const a = (100 - w1) / 2, b = (100 - w2) / 2;
+    const escuro = e.g === 'compra' || (e.g === 'vsl' && idx.vsl >= 3);
+    const saiu = i > 0 && et[i - 1].v > e.v && e.g === et[i - 1].g ? et[i - 1].v - e.v : 0;
+    const varTxt = isFinite(e.var) ? `<span class="fn-var ${e.var >= 0 ? 'ok' : 'bad'}">${e.var >= 0 ? '▲' : '▼'} ${pct(Math.abs(e.var))} vs ${esc(rotAnt)}</span>` : '';
+    html += `<div class="fn-linha${e === pior ? ' fn-alerta' : ''}">
+      <div class="fn-faixa"><div class="fn-forma" style="clip-path:polygon(${a}% 0,${100 - a}% 0,${100 - b}% 100%,${b}% 100%);background:${cor}"></div>
+        <div class="fn-rot${escuro ? ' claro' : ''}"><b class="num">${fmtN(e.v)}</b><span>${e.n}</span></div></div>
+      <div class="fn-info">
+        ${isFinite(e.tx) ? `<div class="fn-taxa">${e.farol ? farol(e.farol, e.tx) + ' ' : ''}<b class="num">${pct(e.tx)}</b> <span>${e.rot}</span></div><small>${e.sub}${saiu ? ` · <span class="fn-saiu">${fmtN(saiu)} ficaram pelo caminho</span>` : ''}</small>${varTxt}` : `<div class="fn-taxa"><span>${i === 0 ? 'Topo do funil' : 'Entrada da VSL'}</span></div>${e.sub0 ? `<small>${e.sub0}</small>` : ''}`}
+        ${e.custo && isFinite(e.custo[1]) ? `<small class="fn-custo">${R(e.custo[1])} ${e.custo[0]}</small>` : ''}
+        ${i === et.length - 1 && (f.bump || f.upsell) ? `<small class="fn-custo">+ ${f.bump} bump · ${f.upsell} upsell · ${R(f.bruto)} faturados</small>` : ''}
+        ${e === pior ? '<small class="fn-aviso">⚠️ Maior queda do período</small>' : e === melhor ? '<small class="fn-bom">✓ Maior melhora do período</small>' : ''}
+      </div></div>`;
+  });
+  return `<div class="funil-v funil-vsl">${html}</div>`;
+}
+// Curva de retenção: % de quem deu play que ainda assistia em cada momento do vídeo
+function curvaRetencao(rows) {
+  const porLead = {};
+  for (const r of rows) {
+    if (!r.plays || !r.lead) continue;
+    const L = (porLead[r.lead] ||= { plays: 0, drops: {}, dur: 0, pt: 0 });
+    L.plays += r.plays;
+    L.dur = Math.max(L.dur, Number(r.dur) || 0); L.pt = Number(r.pt) || L.pt;
+    for (const g of r.curva || []) L.drops[g.timed] = (L.drops[g.timed] || 0) + (g.total_users || 0);
+  }
+  return Object.entries(porLead).map(([lead, L]) => {
+    const tempos = Object.keys(L.drops).map(Number).sort((x, y) => x - y);
+    const fimT = L.dur || (tempos[tempos.length - 1] || 0) + 5;
+    const pts = []; let saiu = 0, k = 0;
+    for (let t = 0; t <= fimT; t += 5) {
+      while (k < tempos.length && tempos[k] < t) saiu += L.drops[tempos[k++]];
+      pts.push([t, Math.max(0, (L.plays - saiu) / L.plays)]);
+    }
+    return { lead, plays: L.plays, pts, pt: L.pt, dur: fimT };
+  }).sort((a, b) => a.lead.localeCompare(b.lead));
+}
+const mmss = (s) => `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}`;
+function graficoRetencao(alvo, series) {
+  if (!alvo) return;
+  if (!series.length) { alvo.innerHTML = '<div class="vazio">Sem dados da VSL no período.</div>'; return; }
+  const W = Math.max(320, Math.round(alvo.clientWidth || 1000)), H = W < 600 ? 230 : 300, m = { l: 40, r: 10, t: 16, b: 30 };
+  const maxT = Math.max(...series.map((s) => s.dur));
+  const x = (t) => m.l + (t / maxT) * (W - m.l - m.r), y = (p) => m.t + (1 - p) * (H - m.t - m.b);
+  let g = '';
+  for (const p of [0, 0.25, 0.5, 0.75, 1]) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(p)}" y2="${y(p)}" stroke="var(--grid)"/><text x="${m.l - 6}" y="${y(p) + 4}" text-anchor="end" class="eixo">${p * 100}%</text>`;
+  for (let t = 0; t <= maxT; t += W < 600 ? 300 : 120) g += `<text x="${x(t)}" y="${H - 8}" text-anchor="middle" class="eixo">${t / 60}min</text>`;
+  g += `<line x1="${x(60)}" x2="${x(60)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--axis)" stroke-dasharray="3 4"/><text x="${x(60) + 4}" y="${m.t + 10}" class="eixo">1º min</text>`;
+  const pt = series.find((s) => s.pt)?.pt;
+  if (pt) g += `<line x1="${x(pt)}" x2="${x(pt)}" y1="${m.t}" y2="${H - m.b}" stroke="var(--bad)" stroke-dasharray="4 4"/><text x="${x(pt) - 4}" y="${m.t + 10}" text-anchor="end" class="eixo" style="fill:var(--bad)">pitch ${mmss(pt)}</text>`;
+  for (const s of series) {
+    const d = s.pts.map(([t, p], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(p).toFixed(1)}`).join('');
+    g += `<path d="${d}" fill="none" stroke="${LEADS_VSL[s.lead] || '#888'}" stroke-width="2.2" stroke-linejoin="round"/>`;
+  }
+  g += `<line id="ret-cursor" y1="${m.t}" y2="${H - m.b}" stroke="var(--ink-3)" opacity="0"/>`;
+  alvo.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="graf-ret" role="img" aria-label="Curva de retenção da VSL por lead">${g}<rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}" fill="transparent" id="ret-area"/></svg>`;
+  const svg = alvo.querySelector('svg'), cur = alvo.querySelector('#ret-cursor');
+  alvo.querySelector('#ret-area').onmousemove = (ev) => {
+    const bb = svg.getBoundingClientRect();
+    const t = Math.max(0, Math.min(maxT, ((ev.clientX - bb.left) / bb.width * W - m.l) / (W - m.l - m.r) * maxT));
+    const t5 = Math.round(t / 5) * 5;
+    cur.setAttribute('x1', x(t5)); cur.setAttribute('x2', x(t5)); cur.setAttribute('opacity', 1);
+    mostrarTip(`<div class="t">Aos ${mmss(t5)} do vídeo</div>${series.map((s) => {
+      const p = s.pts[Math.min(s.pts.length - 1, t5 / 5)]?.[1];
+      return `<div class="r"><span><i style="background:${LEADS_VSL[s.lead]}"></i>Lead ${s.lead}</span><b class="num">${pn(p)} · ${fmtN(p * s.plays)}</b></div>`;
+    }).join('')}`, ev);
+  };
+  alvo.querySelector('#ret-area').onmouseleave = () => { esconderTip(); cur.setAttribute('opacity', 0); };
+}
+function tabelaLeads(rows) {
+  const leads = [...new Set(rows.filter((r) => r.plays).map((r) => r.lead).filter(Boolean))].sort();
+  if (!leads.length) return '<div class="vazio">Sem dados da VSL no período.</div>';
+  const t = Object.fromEntries(leads.map((l) => [l, somaVsl(rows.filter((r) => r.lead === l))]));
+  const linhas = [
+    ['Carregaram o vídeo', (x) => x.views, fmtN, null],
+    ['Deram play', (x) => x.plays, fmtN, null],
+    ['Play rate', (x) => x.playRate, pn, 1],
+    ['Passaram do 1º minuto', (x) => x.ret1, pn, 1],
+    ['Engajamento médio', (x) => x.eng, pn, 1],
+    ['Chegaram ao pitch', (x) => x.pitchRate, pn, 1],
+    ['Clicaram no botão', (x) => x.clickRate, pn, 1],
+    ['Vendas (VTurb)', (x) => x.conv, fmtN, 1],
+    ['Conversão (vendas ÷ plays)', (x) => (x.plays ? x.conv / x.plays : NaN), pn, 1],
+    ['Receita por visitante (RPV)', (x) => x.rpv, Rn, 1],
+  ];
+  return `<div class="tabela-wrap"><table class="num tabela-leads">
+    <thead><tr><th></th>${leads.map((l) => `<th class="r">${bolinha(LEADS_VSL[l] || '#888', 'Lead ' + l)}Lead ${l}</th>`).join('')}</tr></thead>
+    <tbody>${linhas.map(([rot, fn, fmt, compara]) => {
+      const vals = leads.map((l) => fn(t[l]));
+      const max = compara && leads.length > 1 ? Math.max(...vals.filter(isFinite)) : NaN;
+      return `<tr style="cursor:default"><td>${rot}</td>${vals.map((v) => `<td class="r">${v === max && isFinite(v) && v > 0 ? `<span class="chip ok">${fmt(v)}</span>` : fmt(v)}</td>`).join('')}</tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+function viewFunil(el) {
+  const per = periodoFunil(), ant = anteriorFunil(per);
+  const f = dadosFunil(per.ini, per.fim), fa = dadosFunil(ant.ini, ant.fim);
+  const v = f.vsl, va = fa.vsl;
+  const rowsVsl = S.vsl.filter((r) => r.data >= per.ini && r.data <= per.fim);
+  const varK = (a, b) => (isFinite(a) && isFinite(b) && b > 0 ? `<span class="fn-var ${a >= b ? 'ok' : 'bad'}">${a >= b ? '▲' : '▼'} ${pct(Math.abs(a / b - 1))}</span> <span class="muted">vs ${esc(ant.rot)}</span>` : '');
+  const conv = v.plays ? f.vendas / v.plays : NaN, convA = va.plays ? fa.vendas / va.plays : NaN;
+  const ptSeg = Number(S.vsl.find((r) => r.pt)?.pt) || 0;
+  const ultima = S.vsl.map((r) => r.atualizado_em).sort().pop();
+  // Dia a dia
+  const dias = []; for (let d = per.fim; d >= per.ini; d = somaDias(d, -1)) dias.push(d);
+  const linhaDia = (d) => {
+    const x = dadosFunil(d, d), q = x.vsl;
+    if (!q.views && !x.ads.impressoes) return '';
+    return `<tr style="cursor:default"><td>${dataBR(d)}</td><td class="r">${fmtN(x.ads.lpv)}</td><td class="r">${fmtN(q.plays)}</td><td class="r">${pn(q.playRate)}</td><td class="r">${pn(q.ret1)}</td><td class="r">${pn(q.pitchRate)}</td><td class="r esconde-mobile">${fmtN(q.cliques)}</td><td class="r esconde-mobile">${fmtN(x.ads.checkouts)}</td><td class="r">${x.vendas}</td><td class="r">${q.plays ? pct(x.vendas / q.plays) : '—'}</td></tr>`;
+  };
+
+  el.innerHTML = `
+    <div class="card-head" style="margin-bottom:12px">
+      <div class="seg" id="fun-per">${[['mes', 'Mês'], ['7d', '7 dias'], ['ontem', 'Ontem']].map(([k, n]) => `<button type="button" data-p="${k}"${(S.funPeriodo || 'mes') === k ? ' class="ativo"' : ''}>${n}</button>`).join('')}</div>
+      <span class="muted">${per.rot}, comparado com ${esc(ant.rot)} · VSL atualizada ${ultima ? new Date(ultima).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}</span>
+    </div>
+    <div class="grid kpis">
+      <div class="card kpi"><div class="rotulo">▶️ Play rate</div><div class="valor">${pn(v.playRate)}</div><div class="det">${fmtN(v.plays)} plays de ${fmtN(v.views)} que carregaram</div><div class="det">${varK(v.playRate, va.playRate)}</div></div>
+      <div class="card kpi"><div class="rotulo">⏱️ Passaram do 1º minuto</div><div class="valor">${pn(v.ret1)}</div><div class="det">engajamento médio: ${pn(v.eng)} do vídeo</div><div class="det">${varK(v.ret1, va.ret1)}</div></div>
+      <div class="card kpi"><div class="rotulo">🎯 Chegaram ao pitch</div><div class="valor">${pn(v.pitchRate)}</div><div class="det">${fmtN(v.pitch)} pessoas${ptSeg ? ` · pitch aos ${mmss(ptSeg)}` : ''} · ${pn(v.clickRate)} clicaram</div><div class="det">${varK(v.pitchRate, va.pitchRate)}</div></div>
+      <div class="card kpi"><div class="rotulo">💰 Conversão da VSL</div><div class="valor">${pn(conv)}</div><div class="det">${f.vendas} vendas ÷ ${fmtN(v.plays)} plays · ${Rn(v.plays ? f.bruto / v.plays : NaN)} por play</div><div class="det">${varK(conv, convA)}</div></div>
+    </div>
+
+    <div class="card mt">
+      <div class="card-head"><div><h2>🔻 Funil completo</h2><p class="muted">Do anúncio até a venda, passando pela VSL · cada taxa mostra quantos passaram da etapa anterior</p></div></div>
+      ${f.ads.impressoes || v.views ? funilVSL(f, fa, ant.rot) : '<div class="vazio">Sem dados no período.</div>'}
+      <p class="nota">A largura das faixas usa escala logarítmica, senão as últimas etapas sumiriam. As etapas do anúncio vêm do Meta, as da VSL do VTurb e as vendas são as reais da Pagar.me (pedidos com TAE). "Carregaram a VSL" pode passar das visitas porque a página também recebe tráfego de fora dos anúncios. O checkout pode passar dos cliques no botão da VSL porque a página tem botões fora do vídeo. 🟢🟡🔴 seguem as mesmas réguas do boletim.</p>
+    </div>
+
+    <div class="card mt">
+        <div class="card-head"><div><h2>📉 Retenção da VSL</h2><p class="muted">% de quem deu play que ainda estava assistindo em cada momento</p></div>
+          <div class="legend">${curvaRetencao(rowsVsl).map((s) => `<span><i style="background:${LEADS_VSL[s.lead]}"></i>Lead ${s.lead}</span>`).join('')}</div></div>
+        <div id="graf-ret"></div>
+        <p class="nota">Passe o mouse na curva para ver quantas pessoas ainda assistiam em cada ponto. A linha vermelha marca o pitch.</p>
+    </div>
+    <div class="card mt">
+        <div class="card-head"><div><h2>🆚 Teste de leads</h2><p class="muted">Cada lead no período · em verde, o melhor de cada linha</p></div></div>
+        ${tabelaLeads(rowsVsl)}
+        <p class="nota">Vendas e receita por lead são as que o VTurb atribui (podem não bater com a Pagar.me). Com menos de ~100 plays por lead, a diferença ainda é ruído.</p>
+    </div>
+
+    <div class="card mt">
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Funil da VSL por dia</p></div></div>
+      <div class="tabela-wrap"><table class="num">
+        <thead><tr><th>Dia</th><th class="r">Visitas</th><th class="r">Plays</th><th class="r">Play rate</th><th class="r">1º min</th><th class="r">Pitch</th><th class="r esconde-mobile">Cliques botão</th><th class="r esconde-mobile">Checkouts</th><th class="r">Vendas</th><th class="r">Conv. (÷ plays)</th></tr></thead>
+        <tbody>${dias.map(linhaDia).join('') || '<tr><td colspan="10" class="vazio">Sem dados.</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+  el.querySelectorAll('#fun-per button').forEach((b) => b.onclick = () => { S.funPeriodo = b.dataset.p; render(); });
+  graficoRetencao(el.querySelector('#graf-ret'), curvaRetencao(rowsVsl));
 }
 
 /* =========================================================
@@ -1749,7 +1999,7 @@ function ligarShell() {
   const h = location.hash.slice(1);
   if (VIEWS.some((v) => v.id === h)) S.view = h;
   addEventListener('hashchange', () => { const x = location.hash.slice(1); if (VIEWS.some((v) => v.id === x) && x !== S.view) { document.getElementById('modal-root').innerHTML = ''; S.view = x; render(); } });
-  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S.view === 'geral' && !document.querySelector('.modal')) render(); }, 200); });
+  let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if ((S.view === 'geral' || S.view === 'funil') && !document.querySelector('.modal')) render(); }, 200); });
 }
 
 /* ---------- Verificação em duas etapas (TOTP) ---------- */
