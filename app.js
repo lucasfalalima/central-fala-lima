@@ -730,7 +730,7 @@ function viewPerformance(el) {
             ${linhaProj(p.corrente ? `Custos fixos e operacionais <span class="muted">(até ontem: ${p.passados} de ${p.total} dias)</span>` : 'Custos fixos e operacionais', p.corrente ? fixosAteOntem : p.real.fixos, p.proj.fixos, true)}
             <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${lucroLiq < 0 ? 'neg' : 'pos'}">${lucroLiq < 0 ? '−' : '+'}${R(Math.abs(lucroLiq))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : 'pos'}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
           </tbody></table></div>
-        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Na coluna "Até ontem", os custos fixos entram na proporção dos dias fechados, igual ao card de lucro líquido; na projeção, entram inteiros. As assinaturas anuais são divididas em 12.</p>
+        <p class="nota">Custos fixos do mês: <b>${R(p.real.fixos)}</b>${p.real.fixos ? ' = ' : ''}${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Na coluna "Até ontem", os custos fixos entram na proporção dos dias fechados, igual ao card de lucro líquido; na projeção, entram inteiros. As assinaturas anuais são divididas em 12.</p>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
