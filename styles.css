@@ -443,3 +443,16 @@ b.neg { color: var(--bad); }
 .mfa-codigo { font-size: 22px !important; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
 .sim-mapa td b { white-space: nowrap; font-size: 12px; }
 @media (max-width: 760px) { .sim-mapa td { padding: 5px 3px; } .sim-mapa td b { font-size: 10.5px; } .sim-campo { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- Barra de contas a pagar ---------- */
+.alerta-contas { position: sticky; top: 0; z-index: 30; margin: -4px 0 16px; padding: 10px 14px; border-radius: 12px; background: #c62828; color: #fff; box-shadow: 0 4px 14px rgba(198, 40, 40, .25); font-size: 13px; }
+.ac-tit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ac-link { margin-left: auto; color: #fff; text-decoration: underline; font-weight: 600; }
+.ac-itens { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.ac-item { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; background: rgba(255, 255, 255, .12); border-radius: 8px; padding: 5px 6px 5px 10px; }
+.ac-item.vencida { background: rgba(0, 0, 0, .22); }
+.ac-quando { font-weight: 700; font-size: 12px; }
+.ac-nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-btn { border: 0; border-radius: 7px; background: #fff; color: #c62828; font: inherit; font-weight: 700; font-size: 12px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+.ac-btn:disabled { opacity: .6; }
+@media (max-width: 760px) { .alerta-contas { position: static; } .ac-item { grid-template-columns: minmax(0, 1fr) auto; } .ac-quando { grid-column: 1 / -1; } .ac-btn { grid-column: 1 / -1; } }

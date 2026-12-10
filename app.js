@@ -332,9 +332,60 @@ function renderNav() {
       ${v.id === 'pagar' && vencidas ? `<span class="badge" title="Contas vencidas">${vencidas}</span>` : ''}
     </button>`).join('');
 }
+// Barra vermelha fixa: contas a pagar vencidas ou que vencem nos próximos dias. Só some quando é dada a baixa.
+const DIAS_ALERTA = 3;
+function renderAlerta() {
+  const box = document.getElementById('alerta-contas');
+  if (!box) return;
+  const hoje = hojeStr(), limite = somaDias(hoje, DIAS_ALERTA);
+  const lista = pendentes('despesa', true).filter((l) => l.vencimento <= limite && Number(l.valor) > 0);
+  // Itens do cartão viram uma linha só por fatura
+  const itens = [], faturas = {};
+  for (const l of lista) {
+    if (!l.virtual && l.forma === CARTAO) { (faturas[l.vencimento] ||= []).push(l); continue; }
+    itens.push({ chave: l.virtual ? `p:${l.id}` : `l:${l.id}`, nome: l.descricao, valor: Number(l.valor), venc: l.vencimento, virtual: !!l.virtual, l });
+  }
+  for (const [venc, ls] of Object.entries(faturas)) itens.push({ chave: `f:${venc}`, nome: `Fatura do cartão (${ls.length} ${ls.length === 1 ? 'item' : 'itens'})`, valor: ls.reduce((t, l) => t + Number(l.valor), 0), venc, ids: ls.map((l) => l.id) });
+  itens.sort((a, b) => a.venc.localeCompare(b.venc));
+  if (!itens.length) { box.className = 'hidden'; box.innerHTML = ''; return; }
+  const quando = (d) => {
+    const n = Math.round((new Date(d + 'T12:00') - new Date(hoje + 'T12:00')) / 864e5);
+    if (n < 0) return `Vencida há ${-n} dia${n === -1 ? '' : 's'}`;
+    if (n === 0) return 'Vence hoje';
+    if (n === 1) return 'Vence amanhã';
+    return `Vence ${dataBRc(d)}`;
+  };
+  const total = itens.reduce((t, i) => t + i.valor, 0);
+  const vencidas = itens.filter((i) => i.venc < hoje).length;
+  box.className = 'alerta-contas';
+  box.innerHTML = `
+    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A pagar →</a></div>
+    <div class="ac-itens">${itens.map((i) => `
+      <div class="ac-item${i.venc < hoje ? ' vencida' : ''}">
+        <span class="ac-quando">${quando(i.venc)}</span>
+        <span class="ac-nome">${esc(i.nome)}</span>
+        <b class="num">${R(i.valor)}</b>
+        <button type="button" class="ac-btn" data-ac="${esc(i.chave)}">${i.virtual ? 'Lançar pagamento' : '✓ Paguei'}</button>
+      </div>`).join('')}</div>`;
+  box.querySelectorAll('[data-ac]').forEach((b) => b.onclick = async () => {
+    const it = itens.find((x) => x.chave === b.dataset.ac);
+    if (!it) return;
+    if (it.virtual) { modalLanc(null, 'despesa', { ...it.l, valor: Math.round(it.valor * 100) / 100, id: undefined, virtual: undefined }); return; }
+    if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Confirmar pagamento hoje?'; setTimeout(() => { if (b.isConnected) { b.dataset.conf = ''; b.textContent = '✓ Paguei'; } }, 5000); return; }
+    b.disabled = true;
+    const ids = it.ids || [it.l.id];
+    const { error } = await sb.from('lancamentos').update({ pagamento: hojeStr() }).in('id', ids);
+    if (error) { b.disabled = false; return toast(`Erro: ${error.message}`, true); }
+    for (const l of S.lanc) if (ids.includes(l.id)) l.pagamento = hojeStr();
+    toast('Pagamento registrado ✓');
+    render();
+  });
+}
+
 function render() {
   esconderTip();
   renderNav();
+  renderAlerta();
   const v = VIEWS.find((x) => x.id === S.view);
   document.getElementById('titulo').textContent = v.nome;
   document.getElementById('mes-label').textContent = nomeMes(S.mes);
