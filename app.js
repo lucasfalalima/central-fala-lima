@@ -671,7 +671,8 @@ function viewPerformance(el) {
   const lucro = liqVendas - invest;
   const p = projecaoMes(m);
   // Lucro líquido: tudo descontado; no mês corrente, os custos fixos entram proporcionais aos dias fechados
-  const lucroLiq = p.corrente ? p.real.bruto - p.real.custosVenda - p.real.invest - (p.total ? p.real.fixos * p.passados / p.total : 0) : p.real.resultado;
+  const fixosAteOntem = p.corrente && p.total ? p.real.fixos * p.passados / p.total : p.real.fixos;
+  const lucroLiq = p.corrente ? p.real.bruto - p.real.custosVenda - p.real.invest - fixosAteOntem : p.real.resultado;
 
   // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
   const tae = vendasMes.filter(ehTAE);
@@ -726,10 +727,10 @@ function viewPerformance(el) {
             ${linhaProj('Gateway (Pagar.me)', p.real.gateway, p.proj.gateway, true)}
             ${linhaProj('Impostos (11,33%)', p.real.impostos, p.proj.impostos, true)}
             ${linhaProj('Anúncios (Meta Ads)', p.real.invest, p.proj.invest, true)}
-            ${linhaProj('Custos fixos e operacionais', p.real.fixos, p.proj.fixos, true)}
-            <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${p.real.resultado < 0 ? 'neg' : 'pos'}">${p.real.resultado < 0 ? '−' : ''}${R(Math.abs(p.real.resultado))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : 'pos'}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
+            ${linhaProj(p.corrente ? `Custos fixos e operacionais <span class="muted">(até ontem: ${p.passados} de ${p.total} dias)</span>` : 'Custos fixos e operacionais', p.corrente ? fixosAteOntem : p.real.fixos, p.proj.fixos, true)}
+            <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${lucroLiq < 0 ? 'neg' : 'pos'}">${lucroLiq < 0 ? '−' : '+'}${R(Math.abs(lucroLiq))}</td><td class="r ${p.proj.resultado < 0 ? 'neg' : 'pos'}"><b>${p.proj.resultado < 0 ? '−' : ''}${R(Math.abs(p.proj.resultado))}</b></td></tr>
           </tbody></table></div>
-        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Vendas e anúncios seguem o ritmo diário até aqui; os custos fixos já estão lançados por inteiro, com as assinaturas anuais divididas em 12.</p>
+        <p class="nota">Custos fixos do mês: ${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Na coluna "Até ontem", os custos fixos entram na proporção dos dias fechados, igual ao card de lucro líquido; na projeção, entram inteiros. As assinaturas anuais são divididas em 12.</p>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
