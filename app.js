@@ -1385,6 +1385,42 @@ function chipNota(v) {
   return horas > 48 ? '<span class="chip warn chip-nota" title="Venda há mais de 2 dias sem nota fiscal autorizada">! Sem nota</span>' : '<span class="chip neutro chip-nota" title="Aguardando emissão">○ Nota</span>';
 }
 
+// Rosca com as formas de pagamento e barras com as parcelas do cartão
+function graficosPagamento(pagas) {
+  const tipoPg = (v) => (v.origem === 'manual' ? 'fora' : v.meio === 'credit_card' ? 'cartao' : v.meio === 'pix' ? 'pix' : v.meio === 'boleto' ? 'boleto' : 'fora');
+  const TIPOS = [['pix', 'Pix', '#14a38b'], ['cartao', 'Cartão', '#2f6fde'], ['boleto', 'Boleto', '#e0a106'], ['fora', 'Por fora', '#8b5cf6']];
+  const g = Object.fromEntries(TIPOS.map(([k]) => [k, { n: 0, v: 0 }]));
+  for (const v of pagas) { const k = tipoPg(v); g[k].n++; g[k].v += Number(v.valor_bruto); }
+  const totN = pagas.length, totV = pagas.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  // Rosca em SVG (fatias por quantidade de vendas), 2px de espaço entre as fatias
+  const R0 = 54, R1 = 34, C = 64;
+  let ang = -Math.PI / 2;
+  const fatias = TIPOS.filter(([k]) => g[k].n).map(([k, nome, cor]) => {
+    const frac = g[k].n / totN, a0 = ang, a1 = ang + frac * 2 * Math.PI; ang = a1;
+    if (frac >= 0.9999) return `<circle cx="${C}" cy="${C}" r="${(R0 + R1) / 2}" fill="none" stroke="${cor}" stroke-width="${R0 - R1}"><title>${nome}: ${g[k].n}</title></circle>`;
+    const pt = (r, a) => `${(C + r * Math.cos(a)).toFixed(2)} ${(C + r * Math.sin(a)).toFixed(2)}`;
+    const big = a1 - a0 > Math.PI ? 1 : 0;
+    return `<path d="M ${pt(R0, a0)} A ${R0} ${R0} 0 ${big} 1 ${pt(R0, a1)} L ${pt(R1, a1)} A ${R1} ${R1} 0 ${big} 0 ${pt(R1, a0)} Z" fill="${cor}" stroke="var(--surface)" stroke-width="2"><title>${nome}: ${g[k].n} vendas · ${R(g[k].v)}</title></path>`;
+  }).join('');
+  const rosca = `<svg viewBox="0 0 128 128" width="150" height="150" role="img" aria-label="Formas de pagamento">${fatias}
+    <text x="64" y="62" text-anchor="middle" class="rosca-n">${totN}</text><text x="64" y="78" text-anchor="middle" class="rosca-rot">cobranças</text></svg>`;
+  const legenda = TIPOS.map(([k, nome, cor]) => `<tr${g[k].n ? '' : ' class="apagado"'}><td>${bolinha(cor, nome)}${nome}</td><td class="r">${g[k].n}</td><td class="r">${pct(totN ? g[k].n / totN : 0)}</td><td class="r">${R(g[k].v)}</td></tr>`).join('');
+  // Parcelas do cartão
+  const cart = pagas.filter((v) => tipoPg(v) === 'cartao');
+  const parc = Array.from({ length: 12 }, (_, i) => ({ p: i + 1, n: 0, v: 0 }));
+  for (const v of cart) { const i = Math.min(12, Math.max(1, Number(v.parcelas) || 1)) - 1; parc[i].n++; parc[i].v += Number(v.valor_bruto); }
+  const maxN = Math.max(1, ...parc.map((x) => x.n));
+  const media = cart.length ? cart.reduce((t, v) => t + (Number(v.parcelas) || 1), 0) / cart.length : 0;
+  const barras = parc.map((x) => `<div class="pc-col" title="${x.p}x: ${x.n} venda(s) · ${R(x.v)}${cart.length ? ` · ${pct(x.n / cart.length)}` : ''}">
+      <span class="pc-n">${x.n || ''}</span><span class="pc-barra" style="height:${x.n ? Math.max(4, (x.n / maxN) * 100) : 0}%"></span><span class="pc-rot">${x.p}x</span></div>`).join('');
+  return `<div class="grid cols-2 mt">
+    <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">Cobranças do mês por forma de pagamento</p></div></div>
+      <div class="rosca-wrap">${rosca}<table class="num rosca-leg"><thead><tr><th></th><th class="r">Vendas</th><th class="r">%</th><th class="r">Valor</th></tr></thead><tbody>${legenda}</tbody></table></div></div>
+    <div class="card"><div class="card-head"><div><h2>🔢 Parcelas no cartão</h2><p class="muted">${cart.length} venda(s) no cartão · média de ${media.toFixed(1).replace('.', ',')} parcelas</p></div></div>
+      ${cart.length ? `<div class="pc-graf">${barras}</div><p class="nota">Acima de 1x, o cliente paga os juros do parcelamento: por isso a venda em 12x sai por mais que a à vista.</p>` : '<div class="vazio">Nenhuma venda no cartão neste mês.</div>'}</div>
+  </div>`;
+}
+
 function viewVendas(el) {
   const cb = catById();
   const qv = S.buscaVenda.trim().toLowerCase();
@@ -1395,6 +1431,11 @@ function viewVendas(el) {
   const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
   const bruto = soma((v) => Number(v.valor_bruto)), gw = soma((v) => Number(v.taxa_gateway)), ant = soma((v) => Number(v.taxa_antecipacao)), imp = soma(impostoVenda);
   const liq = bruto - gw - ant - imp;
+  // Pedidos: bump ou upsell cobrados separados não contam como venda nova (somam ao pedido do TAE)
+  const ehAvulsoComplemento = (v) => !ehTAE(v) && (temBump(v) || temUpsell(v));
+  const pedidos = pagas.filter((v) => !ehAvulsoComplemento(v)).length;
+  const taes = pagas.filter(ehTAE);
+  const ticketTAE = taes.length ? valorDe(taes, 'tae') / taes.length : 0;
   const semNota = S.notas.length ? pagas.filter((v) => v.origem !== 'manual' && !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : [];
   const comNota = S.notas.length ? pagas.filter((v) => notaDaVenda(v)).length : 0;
   const estim = pagas.some((v) => v.antecipacao_estimada);
@@ -1405,11 +1446,12 @@ function viewVendas(el) {
   const pct2 = (a) => bruto ? ` <span class="muted">(${pct(a / bruto)})</span>` : '';
   el.innerHTML = `
     <div class="grid kpis">
-      <div class="card kpi"><div class="rotulo">Vendas</div><div class="valor">${pagas.length}</div><div class="det">Ticket médio ${R(pagas.length ? bruto / pagas.length : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">Vendas</div><div class="valor">${pedidos}</div><div class="det">Ticket médio ${R(pedidos ? bruto / pedidos : 0)} por pedido</div><div class="det">TAE sozinho: ${R(ticketTAE)}${pagas.length > pedidos ? ` · ${pagas.length - pedidos} bump/upsell cobrado à parte` : ''}</div></div>
       <div class="card kpi"><div class="rotulo">Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">o que os clientes pagaram (com juros)</div></div>
       <div class="card kpi"><div class="rotulo">Gateway + antecipação</div><div class="valor">${R(gw + ant)}</div><div class="det">${pct(bruto ? (gw + ant) / bruto : NaN)} do bruto${estim ? ' · antecipação estimada até o dia 1' : ''}</div><div class="det">Impostos (11,33%): ${R(imp)}</div></div>
       <div class="card kpi"><div class="rotulo">Líquido das vendas</div><div class="valor">${R(liq)}</div><div class="det">${pct(bruto ? liq / bruto : NaN)} do bruto, depois de taxas e impostos</div></div>
     </div>
+    ${pagas.length ? graficosPagamento(pagas) : ''}
     ${S.notas.length ? `<div class="card mt nota-resumo ${semNota.length ? 'alerta-nota' : ''}"><b>Notas fiscais do mês:</b> ${comNota} de ${pagas.length} vendas com nota autorizada${semNota.length ? ` · <span class="chip warn">! ${semNota.length} venda(s) há mais de 2 dias sem nota</span> <button type="button" class="btn btn-sm" id="ver-sem-nota">Ver quais</button>` : ' · <span class="chip ok">✓ tudo em dia</span>'}</div>` : ''}
     <div class="card mt">
       <div class="card-head"><h2>Por produto</h2></div>
