@@ -402,7 +402,7 @@ function render() {
     fin: S.regime === 'caixa' ? 'Regime de caixa: o que de fato entrou e saiu no mês.' : 'Regime de competência: o que pertence ao mês, pago ou não.',
     lanc: 'Lançamentos com vencimento no mês.',
     vendas: 'Cada venda com o custo do gateway e dos impostos. Sincroniza com a Pagar.me 2x por dia.',
-    pagar: 'Tudo que está em aberto, por data de vencimento.',
+    pagar: 'Tudo que está em aberto, separado entre este mês, o próximo e mais adiante.',
     rec: 'Contas fixas lançadas automaticamente todo mês.',
     proj: 'Estimativa de custos para os próximos 6 meses.',
     cats: 'Organize despesas e receitas.',
@@ -1529,17 +1529,34 @@ async function marcarPago(id, btn) {
 function viewPagar(el) {
   const cb = catById();
   const hoje = hojeStr();
+  const mesAtual = mesDe(hoje), mesProx = somaMes(mesAtual, 1);
+  const despesa = S.pagarAba === 'despesa';
   const lista = pendentes(S.pagarAba);
+  const soma = (arr) => arr.reduce((s, l) => s + Number(l.valor), 0);
+  // Itens do cartão viram uma linha de fatura (com os itens dentro), no mês em que a fatura vence
   const porFatura = {};
-  if (S.pagarAba === 'despesa') for (const l of lista) if (l.forma === CARTAO) (porFatura[l.vencimento] ||= []).push(l);
-  const faturas = Object.entries(porFatura).sort().map(([venc, itens]) => ({ venc, itens, total: itens.reduce((s, l) => s + Number(l.valor), 0) }));
-  const grupos = [
-    { t: 'Vencidas', f: (l) => l.vencimento < hoje },
-    { t: 'Vencem hoje', f: (l) => l.vencimento === hoje },
-    { t: 'Próximos 7 dias', f: (l) => l.vencimento > hoje && l.vencimento <= somaDias(hoje, 7) },
-    { t: 'Mais adiante', f: (l) => l.vencimento > somaDias(hoje, 7) },
-  ];
-  const linhas = (arr) => arr.map((l) => {
+  if (despesa) for (const l of lista) if (!l.virtual && l.forma === CARTAO) (porFatura[l.vencimento] ||= []).push(l);
+  const linhasBase = lista.filter((l) => !(despesa && !l.virtual && l.forma === CARTAO));
+  const entradas = [
+    ...linhasBase.map((l) => ({ venc: l.vencimento, valor: Number(l.valor), l })),
+    ...Object.entries(porFatura).map(([venc, itens]) => ({ venc, valor: soma(itens), fatura: itens })),
+  ].sort((x, y) => x.venc.localeCompare(y.venc) || (x.fatura ? -1 : 1));
+
+  const vencidas = entradas.filter((e) => e.venc < hoje);
+  const doMes = entradas.filter((e) => e.venc >= hoje && mesDe(e.venc) === mesAtual);
+  const doProx = entradas.filter((e) => mesDe(e.venc) === mesProx);
+  const depois = entradas.filter((e) => mesDe(e.venc) > mesProx);
+  const tot = (arr) => arr.reduce((s, e) => s + e.valor, 0);
+  const qtd = (arr) => arr.reduce((n, e) => n + (e.fatura ? e.fatura.length : 1), 0);
+
+  const linha = (e) => {
+    if (e.fatura) return `<tr class="linha-fatura${e.venc < hoje ? ' atrasada' : ''}" data-abre-fatura="${e.venc}"><td class="num">${dataBRc(e.venc)}</td>
+      <td class="desc">💳 Fatura do cartão <span class="muted">· ${e.fatura.length} ${e.fatura.length === 1 ? 'item' : 'itens'}</span><small>Clique para ver os itens</small></td>
+      <td><span class="chip ${e.venc < hoje ? 'bad' : 'neutro'}">${e.venc < hoje ? '! Vencida' : 'Fatura'}</span></td>
+      <td class="r num"><b>${R(e.valor)}</b></td>
+      <td class="r"><button type="button" class="btn btn-sm" data-fatura="${e.venc}">Pagar fatura</button></td></tr>
+      <tr class="itens-fatura hidden" data-itens-fatura="${e.venc}"><td></td><td colspan="4"><ul>${e.fatura.sort((x, y) => y.valor - x.valor).map((l) => `<li data-id="${l.id}"><span>${esc(l.descricao)}</span><span class="num">${R(l.valor)}</span></li>`).join('')}</ul></td></tr>`;
+    const l = e.l;
     if (l.virtual) return `<tr data-virtual="${l.id}"><td class="num">${dataBRc(l.vencimento)}</td>
       <td class="desc">${esc(l.descricao)}<small>${l.tipo === 'receita' ? 'Calendário de recebíveis da Pagar.me · registre o valor quando cair no Inter' : 'Calculado pelas vendas · registre o valor da guia quando chegar'}</small></td>
       <td><span class="chip neutro">≈ Previsto</span></td>
@@ -1551,25 +1568,39 @@ function viewPagar(el) {
       <td><span class="chip ${st.cls}">${st.ic} ${st.txt}</span></td>
       <td class="r num">${R(l.valor)}</td>
       <td class="r"><button type="button" class="btn btn-sm" data-pagar="${l.id}">${l.tipo === 'receita' ? 'Recebido' : 'Pagar'}</button></td></tr>`;
-  }).join('');
+  };
+  const tabela = (arr) => `<div class="tabela-wrap"><table class="fixa"><colgroup><col style="width:110px"><col><col style="width:130px"><col style="width:130px"><col style="width:120px"></colgroup><tbody>${arr.map(linha).join('')}</tbody></table></div>`;
+  const bloco = (cls, ic, titulo, sub, arr, vazio) => `
+    <section class="pg-bloco ${cls}">
+      <div class="pg-cab"><div><span class="pg-ic">${ic}</span><b>${titulo}</b><small>${sub}</small></div><div class="pg-tot"><b class="num">${R(tot(arr))}</b><small>${qtd(arr)} ${qtd(arr) === 1 ? 'conta' : 'contas'}</small></div></div>
+      ${arr.length ? tabela(arr) : `<div class="pg-vazio">${vazio}</div>`}
+    </section>`;
+  const verbo = despesa ? 'pagar' : 'receber';
+  const resumoBox = (cls, ic, rot, arr, alvo) => `<a class="pg-resumo ${cls}" href="#${alvo}" data-rolar="${alvo}"><span>${ic} ${rot}</span><b class="num">${R(tot(arr))}</b><small>${qtd(arr)} ${qtd(arr) === 1 ? 'conta' : 'contas'}</small></a>`;
+
   el.innerHTML = `
     <div class="card">
       <div class="card-head">
         <div class="seg" id="aba"><button type="button" data-aba="despesa">A pagar</button><button type="button" data-aba="receita">A receber</button></div>
-        <span class="muted">Total em aberto: <b class="num">${R(lista.reduce((s, l) => s + Number(l.valor), 0))}</b></span>
+        <span class="muted">Agrupado pelo mês em que o dinheiro ${despesa ? 'sai' : 'entra'} (data de vencimento)</span>
       </div>
-      ${faturas.length ? `<div class="faturas">${faturas.map((fa) => `
-        <div class="fatura ${fa.venc < hoje ? 'bad' : ''}"><div><span>Fatura do cartão · vence ${dataBRc(fa.venc)}</span><b class="num">${R(fa.total)}</b><small>${fa.itens.length} lançamento(s)</small></div>
-        <button type="button" class="btn btn-sm" data-fatura="${fa.venc}">Marcar fatura paga</button></div>`).join('')}</div>` : ''}
-      ${lista.length ? grupos.map((g) => {
-        const arr = lista.filter(g.f);
-        if (!arr.length) return '';
-        return `<div class="grupo-titulo"><h3>${g.t}</h3><span class="muted num">${R(arr.reduce((s, l) => s + Number(l.valor), 0))}</span></div>
-          <div class="tabela-wrap"><table class="fixa"><colgroup><col style="width:120px"><col><col style="width:130px"><col style="width:130px"><col style="width:110px"></colgroup><tbody>${linhas(arr)}</tbody></table></div>`;
-      }).join('') : `<div class="vazio">Nada em aberto. ${S.pagarAba === 'despesa' ? 'Todas as contas estão pagas.' : ''}</div>`}
-    </div>`;
+      <div class="pg-resumos">
+        ${vencidas.length ? resumoBox('vencidas', '⚠️', 'Vencidas', vencidas, 'pg-vencidas') : ''}
+        ${resumoBox('este', '📅', `Este mês · ${nomeMesC(mesAtual)}`, doMes, 'pg-este')}
+        ${resumoBox('prox', '➡️', `Próximo mês · ${nomeMesC(mesProx)}`, doProx, 'pg-prox')}
+        ${depois.length ? resumoBox('depois', '🗓️', 'Mais adiante', depois, 'pg-depois') : ''}
+      </div>
+    </div>
+    ${vencidas.length ? `<div id="pg-vencidas">${bloco('vencidas', '⚠️', 'Vencidas', `Já passaram da data · ${verbo} o quanto antes`, vencidas, '')}</div>` : ''}
+    <div id="pg-este">${bloco('este', '📅', `Este mês · ${nomeMes(mesAtual)}`, `De hoje até ${dataBRc(fimMes(mesAtual))}`, doMes, `Nada mais a ${verbo} em ${nomeMes(mesAtual)}. ✓`)}</div>
+    <div id="pg-prox">${bloco('prox', '➡️', `Próximo mês · ${nomeMes(mesProx)}`, despesa ? 'Inclui a fatura do cartão com as compras deste mês' : 'Inclui o repasse da Pagar.me das vendas deste mês', doProx, `Nada lançado para ${nomeMes(mesProx)} ainda.`)}</div>
+    ${depois.length ? `<div id="pg-depois">${bloco('depois', '🗓️', 'Mais adiante', 'Anuais, parcelas e impostos trimestrais', depois, '')}</div>` : ''}`;
+
+  el.querySelectorAll('[data-rolar]').forEach((a) => a.onclick = (ev) => { ev.preventDefault(); el.querySelector('#' + a.dataset.rolar)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  el.querySelectorAll('[data-abre-fatura]').forEach((tr) => tr.onclick = (ev) => { if (ev.target.closest('button')) return; el.querySelector(`[data-itens-fatura="${tr.dataset.abreFatura}"]`).classList.toggle('hidden'); });
+  el.querySelectorAll('.itens-fatura li[data-id]').forEach((li) => li.onclick = () => modalLanc(S.lanc.find((l) => l.id === li.dataset.id)));
   el.querySelectorAll('[data-fatura]').forEach((b) => b.onclick = async () => {
-    if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Confirmar: marcar todos como pagos hoje'; return; }
+    if (b.dataset.conf !== '1') { b.dataset.conf = '1'; b.textContent = 'Confirmar?'; setTimeout(() => { if (b.isConnected) { b.dataset.conf = ''; b.textContent = 'Pagar fatura'; } }, 5000); return; }
     b.disabled = true;
     const ids = porFatura[b.dataset.fatura].map((l) => l.id);
     const { error } = await sb.from('lancamentos').update({ pagamento: hojeStr() }).in('id', ids);
