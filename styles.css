@@ -514,3 +514,8 @@ b.neg { color: var(--bad); }
 .pc-col:hover .pc-barra { opacity: .8; }
 .pc-n { font-size: 11px; font-weight: 700; color: var(--ink); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
 .pc-rot { font-size: 11px; color: var(--ink-2); margin-top: 4px; }
+.fatia { cursor: pointer; transition: opacity .12s; }
+.rosca-wrap svg:hover .fatia { opacity: .55; }
+.rosca-wrap svg .fatia:hover { opacity: 1; }
+.rosca-leg tr[data-tip] { cursor: pointer; }
+.pc-col { cursor: pointer; }

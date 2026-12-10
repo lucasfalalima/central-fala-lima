@@ -1392,26 +1392,28 @@ function graficosPagamento(pagas) {
   const g = Object.fromEntries(TIPOS.map(([k]) => [k, { n: 0, v: 0 }]));
   for (const v of pagas) { const k = tipoPg(v); g[k].n++; g[k].v += Number(v.valor_bruto); }
   const totN = pagas.length, totV = pagas.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const dica = (titulo, n, base, rotBase, valor) => esc(`<b>${titulo}</b><br>${n} ${n === 1 ? 'venda' : 'vendas'} · ${pct(base ? n / base : 0)} ${rotBase}<br>${R(valor)}${n ? ` · ticket ${R(valor / n)}` : ''}`);
   // Rosca em SVG (fatias por quantidade de vendas), 2px de espaço entre as fatias
   const R0 = 54, R1 = 34, C = 64;
   let ang = -Math.PI / 2;
   const fatias = TIPOS.filter(([k]) => g[k].n).map(([k, nome, cor]) => {
     const frac = g[k].n / totN, a0 = ang, a1 = ang + frac * 2 * Math.PI; ang = a1;
-    if (frac >= 0.9999) return `<circle cx="${C}" cy="${C}" r="${(R0 + R1) / 2}" fill="none" stroke="${cor}" stroke-width="${R0 - R1}"><title>${nome}: ${g[k].n}</title></circle>`;
+    const t = dica(nome, g[k].n, totN, 'das cobranças', g[k].v);
+    if (frac >= 0.9999) return `<circle class="fatia" data-tip="${t}" cx="${C}" cy="${C}" r="${(R0 + R1) / 2}" fill="none" stroke="${cor}" stroke-width="${R0 - R1}"></circle>`;
     const pt = (r, a) => `${(C + r * Math.cos(a)).toFixed(2)} ${(C + r * Math.sin(a)).toFixed(2)}`;
     const big = a1 - a0 > Math.PI ? 1 : 0;
-    return `<path d="M ${pt(R0, a0)} A ${R0} ${R0} 0 ${big} 1 ${pt(R0, a1)} L ${pt(R1, a1)} A ${R1} ${R1} 0 ${big} 0 ${pt(R1, a0)} Z" fill="${cor}" stroke="var(--surface)" stroke-width="2"><title>${nome}: ${g[k].n} vendas · ${R(g[k].v)}</title></path>`;
+    return `<path d="M ${pt(R0, a0)} A ${R0} ${R0} 0 ${big} 1 ${pt(R0, a1)} L ${pt(R1, a1)} A ${R1} ${R1} 0 ${big} 0 ${pt(R1, a0)} Z" fill="${cor}" stroke="var(--surface)" stroke-width="2" class="fatia" data-tip="${t}"></path>`;
   }).join('');
   const rosca = `<svg viewBox="0 0 128 128" width="150" height="150" role="img" aria-label="Formas de pagamento">${fatias}
     <text x="64" y="62" text-anchor="middle" class="rosca-n">${totN}</text><text x="64" y="78" text-anchor="middle" class="rosca-rot">cobranças</text></svg>`;
-  const legenda = TIPOS.map(([k, nome, cor]) => `<tr${g[k].n ? '' : ' class="apagado"'}><td>${bolinha(cor, nome)}${nome}</td><td class="r">${g[k].n}</td><td class="r">${pct(totN ? g[k].n / totN : 0)}</td><td class="r">${R(g[k].v)}</td></tr>`).join('');
+  const legenda = TIPOS.map(([k, nome, cor]) => `<tr${g[k].n ? ` data-tip="${dica(nome, g[k].n, totN, 'das cobranças', g[k].v)}"` : ' class="apagado"'}><td>${bolinha(cor, nome)}${nome}</td><td class="r">${g[k].n}</td><td class="r">${pct(totN ? g[k].n / totN : 0)}</td><td class="r">${R(g[k].v)}</td></tr>`).join('');
   // Parcelas do cartão
   const cart = pagas.filter((v) => tipoPg(v) === 'cartao');
   const parc = Array.from({ length: 12 }, (_, i) => ({ p: i + 1, n: 0, v: 0 }));
   for (const v of cart) { const i = Math.min(12, Math.max(1, Number(v.parcelas) || 1)) - 1; parc[i].n++; parc[i].v += Number(v.valor_bruto); }
   const maxN = Math.max(1, ...parc.map((x) => x.n));
   const media = cart.length ? cart.reduce((t, v) => t + (Number(v.parcelas) || 1), 0) / cart.length : 0;
-  const barras = parc.map((x) => `<div class="pc-col" title="${x.p}x: ${x.n} venda(s) · ${R(x.v)}${cart.length ? ` · ${pct(x.n / cart.length)}` : ''}">
+  const barras = parc.map((x) => `<div class="pc-col" data-tip="${dica(x.p === 1 ? 'À vista (1x)' : `${x.p}x no cartão`, x.n, cart.length, 'do cartão', x.v)}">
       <span class="pc-n">${x.n || ''}</span><span class="pc-barra" style="height:${x.n ? Math.max(4, (x.n / maxN) * 100) : 0}%"></span><span class="pc-rot">${x.p}x</span></div>`).join('');
   return `<div class="grid cols-2 mt">
     <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">Cobranças do mês por forma de pagamento</p></div></div>
@@ -1482,6 +1484,11 @@ function viewVendas(el) {
     try { await navigator.clipboard.writeText(txt); }
     catch { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
     toast(`E-mail copiado: ${txt}`);
+  });
+  el.querySelectorAll('[data-tip]').forEach((n) => {
+    n.addEventListener('mousemove', (ev) => mostrarTip(n.dataset.tip, ev));
+    n.addEventListener('mouseleave', esconderTip);
+    n.addEventListener('click', (ev) => mostrarTip(n.dataset.tip, ev));
   });
   el.querySelector('#venda-manual').onclick = () => modalVendaManual(null);
   el.querySelectorAll('[data-venda-manual]').forEach((tr) => tr.onclick = (ev) => { if (ev.target.closest('button')) return; modalVendaManual(S.vendas.find((v) => v.charge_id === tr.dataset.vendaManual)); });
