@@ -519,3 +519,7 @@ b.neg { color: var(--bad); }
 .rosca-wrap svg .fatia:hover { opacity: 1; }
 .rosca-leg tr[data-tip] { cursor: pointer; }
 .pc-col { cursor: pointer; }
+
+/* ---------- Filtro de período ---------- */
+.periodo button { white-space: nowrap; }
+@media (max-width: 760px) { .top-actions { flex-wrap: wrap; } .periodo { order: -1; width: 100%; overflow-x: auto; } }

@@ -57,7 +57,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const S = {
   user: null,
   cats: [], lanc: [], recs: [], contas: [], vendas: [], recebiveis: [], gastos: [], notas: [], ads: [], vsl: [],
-  adsPeriodo: 'mes', funPeriodo: 'mes',
+  periodo: 'mes',
   view: 'geral',
   mes: mesDe(hojeStr()),
   regime: localStorage.getItem('regime') || 'competencia',
@@ -181,6 +181,26 @@ const mesVenda = (v) => mesDe(diaLocal(v.data_venda));
 const vendasDoMes = (m) => S.vendas.filter((v) => v.status === 'paid' && mesVenda(v) === m);
 // Desempenho e resultado fecham até ontem: o dia de hoje só entra depois da meia-noite
 const ontemStr = () => somaDias(hojeStr(), -1);
+// ---------- Período global (Visão geral, Vendas, Campanhas, Funil; Financeiro e Lançamentos só por mês) ----------
+const PERIODOS = { mes: 'Este mês até ontem', ontem: 'Ontem', '7d': 'Últimos 7 dias', mespassado: 'Mês passado', hoje: 'Hoje' };
+const PER_VIEW = { geral: ['mes', 'ontem', '7d', 'mespassado'], vendas: ['mes', 'hoje', 'ontem', '7d', 'mespassado'], ads: ['mes', 'hoje', 'ontem', '7d', 'mespassado'], funil: ['mes', 'ontem', '7d', 'mespassado'], fin: ['mes', 'mespassado'], lanc: ['mes', 'mespassado'] };
+const ehPerDias = () => ['ontem', '7d', 'hoje'].includes(S.periodo);
+function setPeriodo(k) {
+  S.periodo = k;
+  const atual = mesDe(hojeStr());
+  if (k === 'mes') S.mes = atual;
+  if (k === 'mespassado') S.mes = somaMes(atual, -1);
+}
+function periodoAtual() {
+  const hoje = hojeStr(), ontem = ontemStr();
+  if (S.periodo === 'ontem') return { tipo: 'dias', ini: ontem, fim: ontem, rot: `ontem, ${dataBRc(ontem)}`, curto: 'Ontem' };
+  if (S.periodo === '7d') return { tipo: 'dias', ini: somaDias(ontem, -6), fim: ontem, rot: `últimos 7 dias (${dataBRc(somaDias(ontem, -6))} a ${dataBRc(ontem)})`, curto: '7 dias' };
+  if (S.periodo === 'hoje') return { tipo: 'dias', ini: hoje, fim: hoje, rot: 'hoje (parcial, ainda em andamento)', curto: 'Hoje' };
+  const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
+  return { tipo: 'mes', mes: S.mes, ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes), curto: nomeMesC(S.mes) };
+}
+const diasEntre = (ini, fim) => { const out = []; for (let d = ini; d <= fim; d = somaDias(d, 1)) out.push(d); return out; };
+const naJanela = (d, per) => d >= per.ini && d <= per.fim;
 const vendasFechadas = (m) => vendasDoMes(m).filter((v) => diaLocal(v.data_venda) <= ontemStr());
 const gastosFechados = (m) => S.gastos.filter((g) => g.data.slice(0, 7) === m && g.data <= ontemStr());
 // Vendas do mês que foram estornadas ou contestadas depois (contam pelo mês da venda; já ficam fora do faturamento)
@@ -393,7 +413,13 @@ function render() {
   document.querySelectorAll('#regime button').forEach((b) => b.classList.toggle('ativo', b.dataset.regime === S.regime));
   const usaMes = ['geral', 'fin', 'lanc', 'vendas', 'ads', 'funil'].includes(S.view);
   const usaRegime = S.view === 'fin';
-  document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
+  const opcoes = PER_VIEW[S.view] || [];
+  if (S.periodo !== 'outro' && !opcoes.includes(S.periodo) && ehPerDias()) setPeriodo('mes');
+  const perBox = document.getElementById('periodo');
+  perBox.classList.toggle('hidden', !opcoes.length);
+  perBox.innerHTML = opcoes.map((k) => `<button type="button" data-per="${k}" class="${S.periodo === k ? 'ativo' : ''}">${k === 'mes' && (S.view === 'fin' || S.view === 'lanc') ? 'Este mês' : PERIODOS[k]}</button>`).join('');
+  perBox.querySelectorAll('[data-per]').forEach((b) => b.onclick = () => { setPeriodo(b.dataset.per); render(); });
+  document.getElementById('mes-nav').classList.toggle('hidden', !usaMes || (ehPerDias() && opcoes.includes(S.periodo)));
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
     geral: 'Faturamento, investimento, vendas por produto e o resultado projetado do mês.',
@@ -711,7 +737,144 @@ function blocoEquilibrio(p, nVendas) {
   </div>`;
 }
 
+// Card de vendas por produto para qualquer conjunto de vendas (mês ou período)
+function cardProdutos(vendasMes, reemb, rotPeriodo) {
+  // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
+  const tae = vendasMes.filter(ehTAE);
+  const bump = vendasMes.filter(temBump);
+  const upsell = vendasMes.filter(temUpsell);
+  const outros = {};
+  for (const v of vendasMes) if (!ehTAE(v) && !temBump(v) && !temUpsell(v)) { const k = (catById()[v.categoria_id]?.nome) || v.produto || 'Outros'; (outros[k] ||= { n: 0, b: 0 }); outros[k].n++; outros[k].b += Number(v.valor_bruto); }
+  const somaB = (arr) => arr.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const taxaReemb = (nR, nV) => (nR + nV ? pct(nR / (nR + nV)) : '—');
+  const linhaProd = (cor, nome, n, b, conv) => `<tr style="cursor:default"><td>${bolinha(cor, nome)}${esc(nome)}</td><td class="r">${n}</td><td class="r">${conv ?? ''}</td><td class="r">${R(b)}</td></tr>`;
+
+  return `      <div class="card">
+        <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
+        <div class="tabela-wrap"><table class="num">
+          <thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Conversão</th><th class="r">Faturamento</th></tr></thead>
+          <tbody>
+            ${linhaProd('#22a447', 'TAE', tae.length, valorDe(vendasMes, 'tae'))}
+            ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, valorDe(vendasMes, 'bump'), pctOuTraco(bump.length, tae.length))}
+            ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, valorDe(vendasMes, 'upsell'), pctOuTraco(upsell.length, tae.length))}
+            ${Object.entries(outros).map(([k, o]) => linhaProd(/mentoria/i.test(k) ? '#8b5cf6' : '#a0a0a0', k, o.n, o.b)).join('')}
+            <tr style="cursor:default" class="linha-reemb"><td>${bolinha('#e5484d', 'Reembolso')}Reembolsos e chargebacks</td><td class="r">${reemb.length}</td><td class="r" title="Pedidos estornados ÷ pedidos ${rotPeriodo}">${taxaReemb(reemb.length, vendasMes.length)}</td><td class="r neg">${reemb.length ? '−' + R(somaB(reemb)) : R(0)}</td></tr>
+          </tbody></table></div>
+        <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha. Reembolsos contam no mês da venda e já estão fora do faturamento; o % é sobre os pedidos ${rotPeriodo}.</p>
+      </div>`;
+}
+
+// Tabela mês a mês (sempre igual, em qualquer período)
+function cardMesAMes(m) {
+  const primeiroMes = [...S.vendas.map(mesVenda), ...S.gastos.map((g) => g.data.slice(0, 7))].sort()[0] || mesDe(hojeStr());
+  const mesesHist = [];
+  for (let mm = mesDe(hojeStr()); mm >= primeiroMes; mm = somaMes(mm, -1)) {
+    const vs = vendasFechadas(mm);
+    const pm = projecaoMes(mm);
+    const trafLanc = S.lanc.filter((l) => l.tipo === 'despesa' && mesDe(l.competencia) === mm && catById()[l.categoria_id]?.nome === 'Tráfego pago').reduce((t, l) => t + Number(l.valor), 0);
+    const invest = pm.real.invest || trafLanc;
+    const rb = reembolsosDoMes(mm);
+    const r = { m: mm, parcial: mm === mesDe(hojeStr()), nReemb: rb.length, nCob: vs.length, vReemb: rb.reduce((t, v) => t + Number(v.valor_bruto), 0), invest, bruto: pm.real.bruto, n: vs.filter((v) => !ehBump(v)).length, tae: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length, gateway: pm.real.gateway, impostos: pm.real.impostos, fixos: pm.real.fixos };
+    r.resultado = r.bruto - r.gateway - r.impostos - r.invest - r.fixos;
+    mesesHist.push(r);
+  }
+  return `    <div class="card mt">
+      <div class="card-head"><div><h2>🗓️ Mês a mês</h2><p class="muted">Desempenho e resultado de cada mês</p></div></div>
+      <div class="tabela-wrap"><table class="num tabela-meses">
+        <thead><tr><th>Mês</th><th class="r">Investimento</th><th class="r">Faturamento</th><th class="r">Vendas</th><th class="r">Ticket médio</th><th class="r">ROAS</th><th class="r">CPA</th><th class="r">Bump</th><th class="r">Upsell</th><th class="r">🔴 Reembolsos</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Custos fixos</th><th class="r">Resultado</th><th class="r">Margem</th></tr></thead>
+        <tbody>${mesesHist.map((x) => `<tr style="cursor:pointer" data-mes-hist="${x.m}"${x.m === m ? ' class="mes-atual"' : ''}>
+          <td>${nomeMesC(x.m)}${x.parcial ? ' <span class="muted">(parcial)</span>' : ''}</td>
+          <td class="r">${R(x.invest)}</td><td class="r">${R(x.bruto)}</td><td class="r">${x.n}</td><td class="r">${Rn(x.n ? x.bruto / x.n : NaN)}</td>
+          <td class="r">${chipRoas(x.invest ? x.bruto / x.invest : NaN)}</td><td class="r">${Rn(x.n && x.invest ? x.invest / x.n : NaN)}</td>
+          <td class="r">${pctOuTraco(x.bump, x.tae)}</td><td class="r">${pctOuTraco(x.upsell, x.tae)}</td>
+          <td class="r" title="${x.nReemb} pedido(s) estornado(s)">${x.vReemb ? `<span class="neg">−${R(x.vReemb)}</span> <span class="muted">${pctOuTraco(x.nReemb, x.nCob + x.nReemb)}</span>` : '—'}</td>
+          <td class="r">−${R(x.gateway)}</td><td class="r">−${R(x.impostos)}</td><td class="r">${x.fixos ? '−' + R(x.fixos) : '—'}</td>
+          <td class="r ${!x.fixos ? '' : x.resultado < 0 ? 'neg' : 'pos'}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
+          <td class="r">${x.fixos && x.bruto ? pct(x.resultado / x.bruto) : '—'}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Reembolsos = valor estornado das vendas do mês (já fora do faturamento) e % dos pedidos. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
+    </div>`;
+}
+function irMes(mm) {
+  S.mes = mm;
+  const atual = mesDe(hojeStr());
+  S.periodo = mm === atual ? 'mes' : mm === somaMes(atual, -1) ? 'mespassado' : 'outro';
+}
+function ligarMesAMes(el) {
+  el.querySelectorAll('[data-mes-hist]').forEach((tr) => tr.onclick = () => { irMes(tr.dataset.mesHist); render(); window.scrollTo(0, 0); });
+}
+
+// Visão geral para um intervalo de dias (Ontem, Últimos 7 dias)
+function viewPerformanceDias(el, per) {
+  const dias = diasEntre(per.ini, per.fim);
+  const vendasP = S.vendas.filter((v) => v.status === 'paid' && naJanela(diaLocal(v.data_venda), per));
+  const reembP = S.vendas.filter((v) => v.status !== 'paid' && naJanela(diaLocal(v.data_venda), per));
+  const gastosP = S.gastos.filter((g) => naJanela(g.data, per));
+  const bruto = vendasP.reduce((t, v) => t + Number(v.valor_bruto), 0);
+  const gateway = vendasP.reduce((t, v) => t + custoVenda(v), 0);
+  const impostos = vendasP.reduce((t, v) => t + impostoVenda(v), 0);
+  const invest = gastosP.reduce((t, g) => t + Number(g.gasto), 0);
+  // Custos fixos proporcionais aos dias do período (cada dia carrega 1/n dos fixos do seu mês)
+  const fixosMes = {};
+  const fixos = dias.reduce((t, d) => { const mm = mesDe(d); fixosMes[mm] ??= projecaoMes(mm).real.fixos; return t + fixosMes[mm] / diasDoMes(mm).length; }, 0);
+  const resultado = bruto - gateway - impostos - invest - fixos;
+  const nVendas = vendasP.filter((v) => !ehBump(v)).length;
+  const roas = invest ? bruto / invest : NaN;
+  const c = bruto ? (gateway + impostos) / bruto : ALIQ_TOTAL + 0.03;
+  const margem = 1 - c - (roas > 0 ? 1 / roas : 1);
+  const meta = margem > 0 ? fixos / margem : Infinity;
+  const roasMin = invest ? (fixos / invest + 1) / (1 - c) : NaN;
+  const sinal = (v) => `${v < 0 ? '−' : '+'}${R(Math.abs(v))}`;
+  const linha = (rot, v, neg) => `<tr style="cursor:default"><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(v))}</td></tr>`;
+  const porDia = dias.map((d) => {
+    const inv = gastosP.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
+    const vs = vendasP.filter((v) => diaLocal(v.data_venda) === d);
+    const fat = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
+    return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
+  });
+  el.innerHTML = `
+    <div class="regime-aviso fechado">📌 Mostrando <b>${esc(per.rot)}</b>. Os custos fixos entram na proporção dos ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}.</div>
+    <div class="grid kpis mt">
+      <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
+      <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
+      <div class="card kpi"><div class="rotulo">🎯 ROAS</div><div class="valor">${isFinite(roas) ? roas.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roas)} <span class="muted">empate em ${String(ROAS_EMPATE).replace('.', ',')}</span></div></div>
+      <div class="card kpi"><div class="rotulo">💵 Lucro líquido · ${esc(per.curto)}</div><div class="valor ${resultado < 0 ? 'neg' : 'pos'}">${sinal(resultado)}</div><div class="det">depois de tudo · fixos proporcionais a ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}</div></div>
+    </div>
+    <div class="grid cols-2 mt">
+      <div class="card">
+        <div class="card-head"><div><h2>📊 Resultado · ${esc(per.curto)}</h2><p class="muted">${esc(per.rot)}</p></div></div>
+        <div class="tabela-wrap"><table class="num"><thead><tr><th></th><th class="r">No período</th></tr></thead><tbody>
+          ${linha('Faturamento bruto', bruto)}${linha('Gateway (Pagar.me)', gateway, true)}${linha('Impostos (11,33%)', impostos, true)}
+          ${linha('Anúncios (Meta Ads)', invest, true)}${linha(`Custos fixos e operacionais <span class="muted">(${dias.length} ${dias.length === 1 ? 'dia' : 'dias'})</span>`, fixos, true)}
+          <tr style="cursor:default" class="linha-total"><td>Resultado</td><td class="r ${resultado < 0 ? 'neg' : 'pos'}"><b>${sinal(resultado)}</b></td></tr>
+        </tbody></table></div>
+        <div class="eq-grid">
+          <div><span>Para empatar no período</span><b class="num">${isFinite(meta) ? R(meta) : '—'}</b><small>de faturamento, no ROAS e nas taxas do período</small></div>
+          <div><span>ROAS para empatar</span><b class="num ${roas >= roasMin ? 'pos' : 'neg'}">${fmtRoas(roasMin)}</b><small>com a verba do período · foi ${fmtRoas(roas)}</small></div>
+        </div>
+      </div>
+      ${cardProdutos(vendasP, reembP, 'do período')}
+    </div>
+    <div class="card mt">
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
+        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
+      <div id="graf-dia"></div>
+    </div>
+    ${cardMesAMes(S.mes)}`;
+  ligarMesAMes(el);
+  graficoBarras(el.querySelector('#graf-dia'), porDia, {
+    aria: 'Investimento e faturamento por dia', cada: 1, semClique: true,
+    rotulo: (x) => dataBRc(x.d).slice(0, 5),
+    tip: (x) => `<div class="t">${dataBRc(x.d)}</div>
+      <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
+      <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
+      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>`,
+  });
+}
+
 function viewPerformance(el) {
+  const per = periodoAtual();
+  if (per.tipo === 'dias') return viewPerformanceDias(el, per);
   const m = S.mes;
   const gastosMes = gastosFechados(m);
   const vendasMes = vendasFechadas(m);
@@ -726,17 +889,7 @@ function viewPerformance(el) {
   const fixosAteOntem = p.corrente && p.total ? p.real.fixos * p.passados / p.total : p.real.fixos;
   const lucroLiq = p.corrente ? p.real.bruto - p.real.custosVenda - p.real.invest - fixosAteOntem : p.real.resultado;
 
-  // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
-  const tae = vendasMes.filter(ehTAE);
-  const bump = vendasMes.filter(temBump);
-  const upsell = vendasMes.filter(temUpsell);
-  const outros = {};
-  for (const v of vendasMes) if (!ehTAE(v) && !temBump(v) && !temUpsell(v)) { const k = (catById()[v.categoria_id]?.nome) || v.produto || 'Outros'; (outros[k] ||= { n: 0, b: 0 }); outros[k].n++; outros[k].b += Number(v.valor_bruto); }
-  const somaB = (arr) => arr.reduce((t, v) => t + Number(v.valor_bruto), 0);
   const reemb = reembolsosDoMes(m);
-  const taxaReemb = (nR, nV) => (nR + nV ? pct(nR / (nR + nV)) : '—');
-  const linhaProd = (cor, nome, n, b, conv) => `<tr style="cursor:default"><td>${bolinha(cor, nome)}${esc(nome)}</td><td class="r">${n}</td><td class="r">${conv ?? ''}</td><td class="r">${R(b)}</td></tr>`;
-
   const dias = diasDoMes(m);
   const porDia = dias.map((d) => {
     const inv = gastosMes.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
@@ -745,18 +898,6 @@ function viewPerformance(el) {
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
   });
   const ateHoje = porDia.filter((x) => x.d <= hojeStr());
-  const primeiroMes = [...S.vendas.map(mesVenda), ...S.gastos.map((g) => g.data.slice(0, 7))].sort()[0] || mesDe(hojeStr());
-  const mesesHist = [];
-  for (let mm = mesDe(hojeStr()); mm >= primeiroMes; mm = somaMes(mm, -1)) {
-    const vs = vendasFechadas(mm);
-    const pm = projecaoMes(mm);
-    const trafLanc = S.lanc.filter((l) => l.tipo === 'despesa' && mesDe(l.competencia) === mm && catById()[l.categoria_id]?.nome === 'Tráfego pago').reduce((t, l) => t + Number(l.valor), 0);
-    const invest = pm.real.invest || trafLanc;
-    const rb = reembolsosDoMes(mm);
-    const r = { m: mm, parcial: mm === mesDe(hojeStr()), nReemb: rb.length, nCob: vs.length, vReemb: rb.reduce((t, v) => t + Number(v.valor_bruto), 0), invest, bruto: pm.real.bruto, n: vs.filter((v) => !ehBump(v)).length, tae: vs.filter(ehTAE).length, bump: vs.filter(temBump).length, upsell: vs.filter(temUpsell).length, gateway: pm.real.gateway, impostos: pm.real.impostos, fixos: pm.real.fixos };
-    r.resultado = r.bruto - r.gateway - r.impostos - r.invest - r.fixos;
-    mesesHist.push(r);
-  }
   const linhaProj = (rot, a, b, neg = false, forte = false) => `<tr style="cursor:default"${forte ? ' class="linha-total"' : ''}><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(a))}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(b))}</td></tr>`;
 
   el.innerHTML = `
@@ -784,19 +925,7 @@ function viewPerformance(el) {
           </tbody></table></div>
         <p class="nota">Custos fixos do mês: <b>${R(p.real.fixos)}</b>${p.real.fixos ? ' = ' : ''}${Object.entries(p.fixosPorCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${R(v)}`).join(' · ') || '—'}. Na coluna "Até ontem", os custos fixos entram na proporção dos dias fechados, igual ao card de lucro líquido; na projeção, entram inteiros. As assinaturas anuais são divididas em 12.</p>
       </div>
-      <div class="card">
-        <div class="card-head"><div><h2>🛒 Vendas por produto</h2><p class="muted">Conversão do order bump e do upsell sobre as vendas do TAE</p></div></div>
-        <div class="tabela-wrap"><table class="num">
-          <thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Conversão</th><th class="r">Faturamento</th></tr></thead>
-          <tbody>
-            ${linhaProd('#22a447', 'TAE', tae.length, valorDe(vendasMes, 'tae'))}
-            ${linhaProd('#f2b705', 'Order bump · Acesso Vitalício', bump.length, valorDe(vendasMes, 'bump'), pctOuTraco(bump.length, tae.length))}
-            ${linhaProd('#2f7de1', 'Upsell · Raio-X da Fala', upsell.length, valorDe(vendasMes, 'upsell'), pctOuTraco(upsell.length, tae.length))}
-            ${Object.entries(outros).map(([k, o]) => linhaProd(/mentoria/i.test(k) ? '#8b5cf6' : '#a0a0a0', k, o.n, o.b)).join('')}
-            <tr style="cursor:default" class="linha-reemb"><td>${bolinha('#e5484d', 'Reembolso')}Reembolsos e chargebacks</td><td class="r">${reemb.length}</td><td class="r" title="Pedidos estornados ÷ pedidos do mês">${taxaReemb(reemb.length, vendasMes.length)}</td><td class="r neg">${reemb.length ? '−' + R(somaB(reemb)) : R(0)}</td></tr>
-          </tbody></table></div>
-        <p class="nota">Quando o bump ou o upsell vêm no mesmo pedido do TAE, o valor pago é dividido pelo preço de cada item, e cada parte vai para a sua linha. Reembolsos contam no mês da venda e já estão fora do faturamento; o % é sobre os pedidos do mês.</p>
-      </div>
+      ${cardProdutos(vendasMes, reemb, 'do mês')}
     </div>
 
     <div class="card mt">
@@ -805,23 +934,8 @@ function viewPerformance(el) {
       <div id="graf-dia"></div>
     </div>
 
-    <div class="card mt">
-      <div class="card-head"><div><h2>🗓️ Mês a mês</h2><p class="muted">Desempenho e resultado de cada mês</p></div></div>
-      <div class="tabela-wrap"><table class="num tabela-meses">
-        <thead><tr><th>Mês</th><th class="r">Investimento</th><th class="r">Faturamento</th><th class="r">Vendas</th><th class="r">Ticket médio</th><th class="r">ROAS</th><th class="r">CPA</th><th class="r">Bump</th><th class="r">Upsell</th><th class="r">🔴 Reembolsos</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Custos fixos</th><th class="r">Resultado</th><th class="r">Margem</th></tr></thead>
-        <tbody>${mesesHist.map((x) => `<tr style="cursor:pointer" data-mes-hist="${x.m}"${x.m === m ? ' class="mes-atual"' : ''}>
-          <td>${nomeMesC(x.m)}${x.parcial ? ' <span class="muted">(parcial)</span>' : ''}</td>
-          <td class="r">${R(x.invest)}</td><td class="r">${R(x.bruto)}</td><td class="r">${x.n}</td><td class="r">${Rn(x.n ? x.bruto / x.n : NaN)}</td>
-          <td class="r">${chipRoas(x.invest ? x.bruto / x.invest : NaN)}</td><td class="r">${Rn(x.n && x.invest ? x.invest / x.n : NaN)}</td>
-          <td class="r">${pctOuTraco(x.bump, x.tae)}</td><td class="r">${pctOuTraco(x.upsell, x.tae)}</td>
-          <td class="r" title="${x.nReemb} pedido(s) estornado(s)">${x.vReemb ? `<span class="neg">−${R(x.vReemb)}</span> <span class="muted">${pctOuTraco(x.nReemb, x.nCob + x.nReemb)}</span>` : '—'}</td>
-          <td class="r">−${R(x.gateway)}</td><td class="r">−${R(x.impostos)}</td><td class="r">${x.fixos ? '−' + R(x.fixos) : '—'}</td>
-          <td class="r ${!x.fixos ? '' : x.resultado < 0 ? 'neg' : 'pos'}"><b>${x.fixos ? (x.resultado < 0 ? '−' : '') + R(Math.abs(x.resultado)) : '—'}</b></td>
-          <td class="r">${x.fixos && x.bruto ? pct(x.resultado / x.bruto) : '—'}</td></tr>`).join('')}</tbody>
-      </table></div>
-      <p class="nota">Vendas = pedidos com TAE ou outro produto principal (o bump sozinho não conta). Bump e upsell = % das vendas do TAE que levaram cada um. Reembolsos = valor estornado das vendas do mês (já fora do faturamento) e % dos pedidos. Custos fixos e resultado aparecem a partir de dez/26, quando as despesas passaram a ser lançadas na Central. Clique num mês para abri-lo.</p>
-    </div>`;
-  el.querySelectorAll('[data-mes-hist]').forEach((tr) => tr.onclick = () => { S.mes = tr.dataset.mesHist; render(); window.scrollTo(0, 0); });
+    ${cardMesAMes(m)}`;
+  ligarMesAMes(el);
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
     aria: 'Investimento e faturamento por dia', cada: 5, semClique: true,
     rotulo: (x) => x.d.slice(8, 10),
@@ -835,14 +949,7 @@ function viewPerformance(el) {
 /* =========================================================
    CAMPANHAS (Meta Ads)
    ========================================================= */
-function periodoAds() {
-  const hoje = hojeStr(), ontem = ontemStr();
-  if (S.adsPeriodo === '7d') return { ini: somaDias(ontem, -6), fim: ontem, rot: 'últimos 7 dias fechados' };
-  if (S.adsPeriodo === 'ontem') return { ini: ontem, fim: ontem, rot: 'ontem' };
-  if (S.adsPeriodo === 'hoje') return { ini: hoje, fim: hoje, rot: 'hoje (parcial, ainda em andamento)' };
-  const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
-  return { ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes) };
-}
+function periodoAds() { return periodoAtual(); }
 function somaAds(rows) {
   const t = { gasto: 0, impressoes: 0, cliques: 0, lpv: 0, checkouts: 0, compras: 0, valor: 0, v3: 0, tp: 0 };
   for (const r of rows) {
@@ -863,7 +970,7 @@ const Rn = (v) => (isFinite(v) ? R(v) : '—');
 const pn = (v) => (isFinite(v) ? pct(v) : '—');
 // Período anterior equivalente, para comparar as taxas do funil
 function periodoAnterior(per) {
-  if (S.adsPeriodo === 'mes' || !S.adsPeriodo) { const m = somaMes(S.mes, -1); return { ini: inicioMes(m), fim: fimMes(m), rot: nomeMesC(m) }; }
+  if (!ehPerDias()) { const m = somaMes(S.mes, -1); return { ini: inicioMes(m), fim: fimMes(m), rot: nomeMesC(m) }; }
   const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
   return { ini: somaDias(per.ini, -dias), fim: somaDias(per.ini, -1), rot: dias === 1 ? 'dia anterior' : `${dias} dias anteriores` };
 }
@@ -938,7 +1045,6 @@ function viewAds(el) {
 
   el.innerHTML = `
     <div class="card-head" style="margin-bottom:12px">
-      <div class="seg" id="ads-per">${[['mes', 'Mês'], ['7d', '7 dias'], ['ontem', 'Ontem'], ['hoje', 'Hoje']].map(([k, n]) => `<button type="button" data-p="${k}"${(S.adsPeriodo || 'mes') === k ? ' class="ativo"' : ''}>${n}</button>`).join('')}</div>
       <span class="muted">${per.rot} · atualizado ${ultima ? new Date(ultima).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'} · coleta 2x por dia</span>
     </div>
     <div class="grid kpis">
@@ -970,23 +1076,17 @@ function viewAds(el) {
         <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
       </div>
     </div>`;
-  el.querySelectorAll('#ads-per button').forEach((b) => b.onclick = () => { S.adsPeriodo = b.dataset.p; render(); });
+
 }
 
 /* =========================================================
    FUNIL: do anúncio à venda, passando pela VSL (VTurb)
    ========================================================= */
 const LEADS_VSL = { A: '#2f7de1', D: '#8b5cf6', B: '#f2b705' };
-function periodoFunil() {
-  const ontem = ontemStr(), p = S.funPeriodo || 'mes';
-  if (p === '7d') return { ini: somaDias(ontem, -6), fim: ontem, rot: 'últimos 7 dias' };
-  if (p === 'ontem') return { ini: ontem, fim: ontem, rot: 'ontem' };
-  const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
-  return { ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes) };
-}
+function periodoFunil() { return periodoAtual(); }
 function anteriorFunil(per) {
   const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
-  if ((S.funPeriodo || 'mes') === 'mes') {
+  if (!ehPerDias()) {
     const m = somaMes(S.mes, -1), ini = inicioMes(m);
     let fim = somaDias(ini, dias - 1); if (fim > fimMes(m)) fim = fimMes(m);
     return { ini, fim, rot: fim === fimMes(m) ? nomeMesC(m) : `1 a ${fim.slice(8)} de ${nomeMesC(m)}` };
@@ -1179,7 +1279,6 @@ function viewFunil(el) {
 
   el.innerHTML = `
     <div class="card-head" style="margin-bottom:12px">
-      <div class="seg" id="fun-per">${[['mes', 'Mês'], ['7d', '7 dias'], ['ontem', 'Ontem']].map(([k, n]) => `<button type="button" data-p="${k}"${(S.funPeriodo || 'mes') === k ? ' class="ativo"' : ''}>${n}</button>`).join('')}</div>
       <span class="muted">${per.rot}, comparado com ${esc(ant.rot)} · VSL atualizada ${ultima ? new Date(ultima).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}</span>
     </div>
     <div class="grid kpis">
@@ -1214,7 +1313,7 @@ function viewFunil(el) {
         <tbody>${dias.map(linhaDia).join('') || '<tr><td colspan="10" class="vazio">Sem dados.</td></tr>'}</tbody>
       </table></div>
     </div>`;
-  el.querySelectorAll('#fun-per button').forEach((b) => b.onclick = () => { S.funPeriodo = b.dataset.p; render(); });
+
   graficoRetencao(el.querySelector('#graf-ret'), curvaRetencao(rowsVsl));
 }
 
@@ -1417,7 +1516,7 @@ function graficosPagamento(pagas) {
   const barras = parc.map((x) => `<div class="pc-col" data-tip="${dica(x.p === 1 ? 'À vista (1x)' : `${x.p}x no cartão`, x.n, cart.length, 'do cartão', x.v)}">
       <span class="pc-n">${x.n ? pct(x.n / cart.length).replace(',0%', '%') : ''}</span><span class="pc-barra" style="height:${x.n ? Math.max(4, (x.n / maxN) * 100) : 0}%"></span><span class="pc-rot">${x.p}x</span></div>`).join('');
   return `<div class="grid cols-2 mt">
-    <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">% das vendas do mês em cada forma de pagamento</p></div></div>
+    <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">% das vendas do período em cada forma de pagamento</p></div></div>
       <div class="rosca-wrap">${rosca}<table class="num rosca-leg"><thead><tr><th></th><th class="r">% das vendas</th><th class="r">Valor</th></tr></thead><tbody>${legenda}</tbody></table></div></div>
     <div class="card"><div class="card-head"><div><h2>🔢 Parcelas no cartão</h2><p class="muted">% das vendas no cartão em cada parcela · média de ${media.toFixed(1).replace('.', ',')} parcelas</p></div></div>
       ${cart.length ? `<div class="pc-graf">${barras}</div><p class="nota">Acima de 1x, o cliente paga os juros do parcelamento: por isso a venda em 12x sai por mais que a à vista.</p>` : '<div class="vazio">Nenhuma venda no cartão neste mês.</div>'}</div>
@@ -1429,7 +1528,8 @@ function viewVendas(el) {
   const qv = S.buscaVenda.trim().toLowerCase();
   const casa = (v) => `${v.cliente_nome || ''} ${v.cliente_email || ''} ${v.produto || ''}`.toLowerCase().includes(qv);
   let lista = qv ? S.vendas.filter(casa).sort((a, b) => b.data_venda.localeCompare(a.data_venda)) : null;
-  const vs = S.vendas.filter((v) => mesVenda(v) === S.mes).sort((a, b) => b.data_venda.localeCompare(a.data_venda));
+  const per = periodoAtual();
+  const vs = S.vendas.filter((v) => naJanela(diaLocal(v.data_venda), per)).sort((a, b) => b.data_venda.localeCompare(a.data_venda));
   const pagas = vs.filter((v) => v.status === 'paid');
   const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
   const bruto = soma((v) => Number(v.valor_bruto)), gw = soma((v) => Number(v.taxa_gateway)), ant = soma((v) => Number(v.taxa_antecipacao)), imp = soma(impostoVenda);
@@ -1459,11 +1559,11 @@ function viewVendas(el) {
     <div class="card mt">
       <div class="card-head"><h2>Por produto</h2></div>
       <div class="tabela-wrap"><table class="num"><thead><tr><th>Produto</th><th class="r">Vendas</th><th class="r">Bruto</th><th class="r">Gateway</th><th class="r">Impostos</th><th class="r">Líquido</th></tr></thead>
-      <tbody>${Object.entries(porProd).sort((a, b) => b[1].b - a[1].b).map(([k, p]) => `<tr style="cursor:default"><td>${esc(cb[k]?.nome || 'Sem categoria')}</td><td class="r">${p.n}</td><td class="r">${R(p.b)}</td><td class="r">−${R(p.c)}</td><td class="r">−${R(p.i)}</td><td class="r"><b>${R(p.b - p.c - p.i)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma venda neste mês.</td></tr>'}</tbody>
+      <tbody>${Object.entries(porProd).sort((a, b) => b[1].b - a[1].b).map(([k, p]) => `<tr style="cursor:default"><td>${esc(cb[k]?.nome || 'Sem categoria')}</td><td class="r">${p.n}</td><td class="r">${R(p.b)}</td><td class="r">−${R(p.c)}</td><td class="r">−${R(p.i)}</td><td class="r"><b>${R(p.b - p.c - p.i)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Nenhuma venda no período.</td></tr>'}</tbody>
       ${pagas.length ? `<tfoot><tr><td>Total</td><td class="r">${pagas.length}</td><td class="r">${R(bruto)}</td><td class="r">−${R(gw + ant)}${pct2(gw + ant)}</td><td class="r">−${R(imp)}</td><td class="r">${R(liq)}</td></tr></tfoot>` : ''}</table></div>
     </div>
     <div class="card mt">
-      <div class="card-head"><h2>${qv ? `Resultado da busca` : 'Vendas do mês'}</h2>
+      <div class="card-head"><h2>${qv ? `Resultado da busca` : `Vendas · ${esc(per.rot)}`}</h2>
         <div class="filtros"><button type="button" class="btn btn-primary btn-sm" id="venda-manual">+ Venda manual</button><input type="search" id="busca-venda" placeholder="🔍 Buscar por nome, e-mail ou produto (todos os meses)" value="${esc(S.buscaVenda)}" style="min-width:320px"><span class="muted">${(lista || vs).length} registro(s)</span></div></div>
       <div class="legenda-bolinhas">${bolinha('#22a447', 'TAE')} TAE ${bolinha('#f2b705', 'Acesso Vitalício')} Acesso Vitalício ${bolinha('#2f7de1', 'Upsell Raio-X')} Upsell Raio-X ${bolinha('#8b5cf6', 'Mentoria')} Mentoria ${bolinha('#a0a0a0', 'Outros')} Outros ${bolinha('#e5484d', 'Reembolso')} Reembolso / chargeback</div>
       <div class="tabela-wrap"><table>
@@ -1476,7 +1576,7 @@ function viewVendas(el) {
           <td class="r num">${R(v.valor_bruto)}</td>
           <td class="r num esconde-mobile" title="Taxa ${R(v.taxa_gateway)} + antecipação ${R(v.taxa_antecipacao)}${v.antecipacao_estimada ? ' (estimada)' : ''}">−${R(c)}${v.antecipacao_estimada ? '*' : ''}</td>
           <td class="r num esconde-mobile">−${R(i)}</td>
-          <td class="r num"><b>${v.status === 'paid' ? R(Number(v.valor_bruto) - c - i) : '—'}</b></td></tr>`; }).join('') || `<tr><td colspan="8" class="vazio">${qv ? 'Nenhuma venda encontrada para essa busca.' : 'Nenhuma venda neste mês.'}</td></tr>`}</tbody>
+          <td class="r num"><b>${v.status === 'paid' ? R(Number(v.valor_bruto) - c - i) : '—'}</b></td></tr>`; }).join('') || `<tr><td colspan="8" class="vazio">${qv ? 'Nenhuma venda encontrada para essa busca.' : 'Nenhuma venda no período.'}</td></tr>`}</tbody>
       </table></div>
       <p class="nota">Gateway = taxa real da Pagar.me (e antecipação, quando houver). Impostos: PIS 0,65% + COFINS 3% + IRPJ 4,8% + CSLL 2,88% = 11,33% do bruto.</p>
     </div>`;
@@ -2210,7 +2310,12 @@ function irPara(view) {
 }
 function ligarShell() {
   document.getElementById('nav').onclick = (e) => { const b = e.target.closest('[data-view]'); if (b) irPara(b.dataset.view); };
-  document.querySelectorAll('[data-mes]').forEach((b) => b.onclick = () => { S.mes = somaMes(S.mes, Number(b.dataset.mes)); render(); });
+  document.querySelectorAll('[data-mes]').forEach((b) => b.onclick = () => {
+    S.mes = somaMes(S.mes, Number(b.dataset.mes));
+    const atual = mesDe(hojeStr());
+    S.periodo = S.mes === atual ? 'mes' : S.mes === somaMes(atual, -1) ? 'mespassado' : 'outro';
+    render();
+  });
   document.querySelectorAll('#regime button').forEach((b) => b.onclick = () => { S.regime = b.dataset.regime; localStorage.setItem('regime', S.regime); render(); });
   document.getElementById('novo').onclick = () => modalLanc(null, 'despesa');
   document.getElementById('sair').onclick = async () => { await sb.auth.signOut(); location.reload(); };
