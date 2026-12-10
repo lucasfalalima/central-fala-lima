@@ -189,7 +189,8 @@ const custoVenda = (v) => Number(v.taxa_gateway) + Number(v.taxa_antecipacao);
 const impostoVenda = (v) => Number(v.valor_bruto) * ALIQ_TOTAL;
 const catNome = (nome, tipo = 'despesa') => S.cats.find((c) => c.nome === nome && c.tipo === tipo)?.id;
 // Lançamentos que não entram no regime de competência porque as vendas já representam o fato
-const soCaixa = (l) => l.origem === 'repasse' || (l.ref_externa || '').startsWith('darf:');
+// Só caixa: repasses, DARFs já calculados pelas vendas e o dinheiro de vendas manuais (a venda em si conta em Vendas)
+const soCaixa = (l) => l.origem === 'repasse' || /^(darf|venda):/.test(l.ref_externa || '');
 const FERIADOS = ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'];
 const ehUtil = (d) => { const [a, m, dd] = d.split('-').map(Number); const w = new Date(a, m - 1, dd).getDay(); return w !== 0 && w !== 6 && !FERIADOS.includes(d.slice(5)); };
 const primeiroDiaUtil = (m) => { let d = inicioMes(m); while (!ehUtil(d)) d = somaDias(d, 1); return d; };
@@ -1394,12 +1395,12 @@ function viewVendas(el) {
   const soma = (f) => pagas.reduce((t, v) => t + f(v), 0);
   const bruto = soma((v) => Number(v.valor_bruto)), gw = soma((v) => Number(v.taxa_gateway)), ant = soma((v) => Number(v.taxa_antecipacao)), imp = soma(impostoVenda);
   const liq = bruto - gw - ant - imp;
-  const semNota = S.notas.length ? pagas.filter((v) => !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : [];
+  const semNota = S.notas.length ? pagas.filter((v) => v.origem !== 'manual' && !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : [];
   const comNota = S.notas.length ? pagas.filter((v) => notaDaVenda(v)).length : 0;
   const estim = pagas.some((v) => v.antecipacao_estimada);
   const porProd = {};
   for (const v of pagas) { const k = v.categoria_id || 'x'; (porProd[k] ||= { n: 0, b: 0, c: 0, i: 0 }); porProd[k].n++; porProd[k].b += Number(v.valor_bruto); porProd[k].c += custoVenda(v); porProd[k].i += impostoVenda(v); }
-  const meio = (v) => v.meio === 'credit_card' ? `Cartão ${v.parcelas > 1 ? v.parcelas + 'x' : 'à vista'}` : v.meio === 'pix' ? 'Pix' : v.meio === 'boleto' ? 'Boleto' : (v.meio || '—');
+  const meio = (v) => v.meio === 'credit_card' ? `Cartão ${v.parcelas > 1 ? v.parcelas + 'x' : 'à vista'}` : v.meio === 'pix' ? 'Pix' : v.meio === 'boleto' ? 'Boleto' : (MEIOS_MANUAIS.find(([k]) => k === v.meio)?.[1] || v.meio || '—');
   const statusV = (v) => v.status === 'paid' ? '' : `<span class="chip bad">${v.status === 'refunded' ? 'Estornada' : 'Chargeback'}</span>`;
   const pct2 = (a) => bruto ? ` <span class="muted">(${pct(a / bruto)})</span>` : '';
   el.innerHTML = `
@@ -1418,13 +1419,13 @@ function viewVendas(el) {
     </div>
     <div class="card mt">
       <div class="card-head"><h2>${qv ? `Resultado da busca` : 'Vendas do mês'}</h2>
-        <div class="filtros"><input type="search" id="busca-venda" placeholder="🔍 Buscar por nome, e-mail ou produto (todos os meses)" value="${esc(S.buscaVenda)}" style="min-width:320px"><span class="muted">${(lista || vs).length} registro(s)</span></div></div>
+        <div class="filtros"><button type="button" class="btn btn-primary btn-sm" id="venda-manual">+ Venda manual</button><input type="search" id="busca-venda" placeholder="🔍 Buscar por nome, e-mail ou produto (todos os meses)" value="${esc(S.buscaVenda)}" style="min-width:320px"><span class="muted">${(lista || vs).length} registro(s)</span></div></div>
       <div class="legenda-bolinhas">${bolinha('#22a447', 'TAE')} TAE ${bolinha('#f2b705', 'Acesso Vitalício')} Acesso Vitalício ${bolinha('#2f7de1', 'Upsell Raio-X')} Upsell Raio-X ${bolinha('#8b5cf6', 'Mentoria')} Mentoria ${bolinha('#a0a0a0', 'Outros')} Outros ${bolinha('#e5484d', 'Reembolso')} Reembolso / chargeback</div>
       <div class="tabela-wrap"><table>
         <thead><tr><th>Data</th><th>Produto e comprador</th><th class="esconde-mobile">E-mail</th><th class="esconde-mobile">Pagamento</th><th class="r">Bruto</th><th class="r esconde-mobile">Gateway</th><th class="r esconde-mobile">Impostos</th><th class="r">Líquido</th></tr></thead>
-        <tbody>${(S.filtroSemNota ? (lista || vs).filter((v) => v.status === 'paid' && !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : (lista || vs)).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr style="cursor:default">
+        <tbody>${(S.filtroSemNota ? (lista || vs).filter((v) => v.status === 'paid' && v.origem !== 'manual' && !notaDaVenda(v) && (Date.now() - new Date(v.data_venda).getTime()) > 48 * 3600000) : (lista || vs)).map((v) => { const c = custoVenda(v), i = impostoVenda(v); return `<tr ${v.origem === 'manual' ? `data-venda-manual="${esc(v.charge_id)}" style="cursor:pointer" title="Venda manual · clique para editar"` : 'style="cursor:default"'}>
           <td class="num">${qv ? dataBRc(diaLocal(v.data_venda)) : dataBR(diaLocal(v.data_venda))}<small class="muted" style="display:block;font-size:11px">${new Date(v.data_venda).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small></td>
-          <td class="desc"><span class="bolinhas">${bolinhasVenda(v)}</span>${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)} ${S.notas.length ? chipNota(v) : ''}<small class="recuo">${esc(v.cliente_nome || '—')}</small></td>
+          <td class="desc"><span class="bolinhas">${bolinhasVenda(v)}</span>${esc(v.produto || cb[v.categoria_id]?.nome || '—')} ${statusV(v)} ${v.origem === 'manual' ? '<span class="chip neutro">✍️ Manual</span>' : (S.notas.length ? chipNota(v) : '')}<small class="recuo">${esc(v.cliente_nome || '—')}</small></td>
           <td class="esconde-mobile email">${v.cliente_email ? `<button type="button" class="copiar" data-copiar="${esc(v.cliente_email)}" title="Clique para copiar">${esc(v.cliente_email)}</button>` : '—'}</td>
           <td class="esconde-mobile" style="white-space:nowrap">${meio(v)}</td>
           <td class="r num">${R(v.valor_bruto)}</td>
@@ -1440,6 +1441,8 @@ function viewVendas(el) {
     catch { const t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
     toast(`E-mail copiado: ${txt}`);
   });
+  el.querySelector('#venda-manual').onclick = () => modalVendaManual(null);
+  el.querySelectorAll('[data-venda-manual]').forEach((tr) => tr.onclick = (ev) => { if (ev.target.closest('button')) return; modalVendaManual(S.vendas.find((v) => v.charge_id === tr.dataset.vendaManual)); });
   const vsn = el.querySelector('#ver-sem-nota');
   if (vsn) vsn.onclick = () => { S.filtroSemNota = !S.filtroSemNota; render(); };
   const b$ = el.querySelector('#busca-venda');
@@ -1981,6 +1984,94 @@ function modalRec(r) {
       fechar(); toast('Recorrente salva');
       S.recs = await buscarTudo('recorrencias', 'descricao');
       await recarregarLanc();
+    };
+  });
+}
+
+// ---------- Venda manual (fora da Pagar.me) ----------
+// Grava a venda na tabela de vendas (entra na Visão geral, ROAS e impostos) e, se o dinheiro já caiu,
+// um recebimento só-caixa na conta (ref venda:<id>) para o saldo bater.
+const PRODUTOS_MANUAIS = [
+  { d: 'TAE - Treino de Aumento da Expressividade', cat: 'TAE', v: 297 },
+  { d: 'TAE - Acesso Vitalício', cat: 'TAE', v: 47 },
+  { d: 'Raio-X da Fala + Plano de Ação', cat: 'Upsell Raio-X da Fala', v: 197 },
+  { d: 'Mentoria Super Comunicação', cat: 'Mentoria Super Comunicação', v: 2000 },
+  { d: 'Manual da Comunicação Profissional', cat: 'Manual da Comunicação Profissional', v: 67 },
+  { d: 'Outro produto', cat: 'Outras receitas', v: 0 },
+];
+const MEIOS_MANUAIS = [['pix', 'Pix'], ['transferencia', 'Transferência'], ['dinheiro', 'Dinheiro'], ['link_cartao', 'Cartão (link de outra plataforma)']];
+function modalVendaManual(v) {
+  const novo = !v;
+  const ref = v ? `venda:${v.charge_id}` : null;
+  const lancRec = ref ? S.lanc.find((l) => l.ref_externa === ref) : null;
+  const prodAtual = v ? (PRODUTOS_MANUAIS.find((p) => p.d === v.produto) ? v.produto : 'Outro produto') : PRODUTOS_MANUAIS[0].d;
+  const d = v ? { data: diaLocal(v.data_venda), produto: prodAtual, outro: prodAtual === 'Outro produto' ? v.produto : '', valor: v.valor_bruto, taxa: v.taxa_gateway, nome: v.cliente_nome || '', email: v.cliente_email || '', meio: v.meio || 'pix', recebido: !!lancRec }
+    : { data: hojeStr(), produto: PRODUTOS_MANUAIS[0].d, outro: '', valor: PRODUTOS_MANUAIS[0].v, taxa: 0, nome: '', email: '', meio: 'pix', recebido: true };
+  const conta = S.contas.find((c) => c.padrao) || S.contas[0];
+  const corpo = `<form novalidate>
+    <p class="muted" style="margin:0 0 6px">Para vendas que não passaram pela Pagar.me. Elas entram na Visão geral, no ROAS e no cálculo dos impostos, como as outras.</p>
+    <div class="campos">
+      <label class="campo">Data da venda<input type="date" name="data" value="${d.data}" required></label>
+      <label class="campo">Produto<select name="produto">${PRODUTOS_MANUAIS.map((p) => `<option ${p.d === d.produto ? 'selected' : ''}>${esc(p.d)}</option>`).join('')}</select></label>
+      <label class="campo full ${d.produto === 'Outro produto' ? '' : 'hidden'}" id="vm-outro">Nome do produto<input name="outro" value="${esc(d.outro)}"></label>
+      <label class="campo">Valor recebido do cliente (R$)<input name="valor" inputmode="decimal" value="${valorInput(d.valor)}" required></label>
+      <label class="campo">Forma de pagamento<select name="meio">${MEIOS_MANUAIS.map(([k, n]) => `<option value="${k}" ${k === d.meio ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label class="campo">Nome do comprador<input name="nome" value="${esc(d.nome)}"></label>
+      <label class="campo">E-mail (opcional)<input name="email" type="email" value="${esc(d.email)}"></label>
+      <label class="campo">Taxa cobrada (R$, se houver)<input name="taxa" inputmode="decimal" value="${valorInput(d.taxa)}"></label>
+      <label class="check full"><input type="checkbox" name="recebido" ${d.recebido ? 'checked' : ''}> O dinheiro já caiu na ${esc(conta?.nome || 'conta')} (atualiza o saldo do caixa)</label>
+    </div>
+    <p class="erro" id="m-erro"></p>
+    <div class="acoes">${novo ? '<span></span>' : '<button type="button" class="btn btn-danger" id="vm-excluir">Excluir venda</button>'}<div><button type="button" class="btn" data-cancelar>Cancelar</button><button type="submit" class="btn btn-primary">${novo ? 'Lançar venda' : 'Salvar'}</button></div></div>
+  </form>`;
+  abrirModal(novo ? '✍️ Venda manual' : '✍️ Editar venda manual', corpo, (m, fechar) => {
+    const f = m.querySelector('form'), erro = (t) => { m.querySelector('#m-erro').textContent = t; };
+    m.querySelector('[data-cancelar]').onclick = fechar;
+    f.produto.onchange = () => {
+      const p = PRODUTOS_MANUAIS.find((x) => x.d === f.produto.value);
+      m.querySelector('#vm-outro').classList.toggle('hidden', p.d !== 'Outro produto');
+      if (p.v && novo) f.valor.value = valorInput(p.v);
+    };
+    const ex = m.querySelector('#vm-excluir');
+    if (ex) ex.onclick = async () => {
+      if (ex.dataset.conf !== '1') { ex.dataset.conf = '1'; ex.textContent = 'Confirmar exclusão'; return; }
+      const r1 = await sb.from('vendas').delete().eq('charge_id', v.charge_id);
+      if (r1.error) return erro(`Erro: ${r1.error.message}`);
+      if (lancRec) await sb.from('lancamentos').delete().eq('id', lancRec.id);
+      S.vendas = S.vendas.filter((x) => x !== v); if (lancRec) S.lanc = S.lanc.filter((x) => x !== lancRec);
+      fechar(); toast('Venda excluída'); render();
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const valor = paraNumero(f.valor.value), taxa = paraNumero(f.taxa.value || '0');
+      if (!f.data.value) return erro('Informe a data da venda.');
+      if (!(valor > 0)) return erro('Informe o valor da venda.');
+      if (!isFinite(taxa) || taxa < 0 || taxa >= valor) return erro('Taxa inválida.');
+      const p = PRODUTOS_MANUAIS.find((x) => x.d === f.produto.value);
+      const produto = p.d === 'Outro produto' ? (f.outro.value.trim() || 'Outro produto') : p.d;
+      const charge = v ? v.charge_id : `manual:${crypto.randomUUID()}`;
+      const reg = {
+        owner_id: S.user.id, charge_id: charge, order_id: null, data_venda: `${f.data.value}T12:00:00-03:00`,
+        produto, itens: [{ d: produto, v: valor }], categoria_id: catNome(p.cat, 'receita') || catNome('Outras receitas', 'receita') || null,
+        meio: f.meio.value, parcelas: 1, status: 'paid', valor_bruto: valor, taxa_gateway: taxa, taxa_antecipacao: 0, antecipacao_estimada: false,
+        origem: 'manual', cliente_nome: f.nome.value.trim() || null, cliente_email: f.email.value.trim() || null, sincronizado_em: new Date().toISOString(),
+      };
+      const { data: salvo, error } = await sb.from('vendas').upsert(reg, { onConflict: 'owner_id,charge_id' }).select().single();
+      if (error) return erro(`Erro: ${error.message}`);
+      // Dinheiro na conta (só caixa)
+      const refNova = `venda:${charge}`;
+      const lanc = { tipo: 'receita', descricao: `Venda manual · ${produto}${reg.cliente_nome ? ' · ' + reg.cliente_nome : ''}`, valor: Math.round((valor - taxa) * 100) / 100,
+        categoria_id: reg.categoria_id, competencia: inicioMes(mesDe(f.data.value)), vencimento: f.data.value, pagamento: f.data.value,
+        forma: MEIOS_MANUAIS.find(([k]) => k === f.meio.value)[1], observacao: 'Recebimento de venda manual (a venda conta em Vendas)', origem: 'manual', ref_externa: refNova, conta_id: conta?.id || null };
+      if (f.recebido.checked) {
+        const r2 = lancRec ? await sb.from('lancamentos').update(lanc).eq('id', lancRec.id).select().single() : await sb.from('lancamentos').insert({ owner_id: S.user.id, ...lanc }).select().single();
+        if (r2.error) return erro(`Venda salva, mas o recebimento deu erro: ${r2.error.message}`);
+        if (lancRec) Object.assign(lancRec, r2.data); else S.lanc.push(r2.data);
+      } else if (lancRec) {
+        await sb.from('lancamentos').delete().eq('id', lancRec.id); S.lanc = S.lanc.filter((x) => x !== lancRec);
+      }
+      if (v) Object.assign(v, salvo); else S.vendas.push(salvo);
+      fechar(); toast(novo ? 'Venda lançada ✓' : 'Venda atualizada ✓'); render();
     };
   });
 }
