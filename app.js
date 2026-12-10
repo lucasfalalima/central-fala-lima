@@ -1392,21 +1392,22 @@ function graficosPagamento(pagas) {
   const g = Object.fromEntries(TIPOS.map(([k]) => [k, { n: 0, v: 0 }]));
   for (const v of pagas) { const k = tipoPg(v); g[k].n++; g[k].v += Number(v.valor_bruto); }
   const totN = pagas.length, totV = pagas.reduce((t, v) => t + Number(v.valor_bruto), 0);
-  const dica = (titulo, n, base, rotBase, valor) => esc(`<b>${titulo}</b><br>${n} ${n === 1 ? 'venda' : 'vendas'} · ${pct(base ? n / base : 0)} ${rotBase}<br>${R(valor)}${n ? ` · ticket ${R(valor / n)}` : ''}`);
+  const dica = (titulo, n, base, rotBase, valor) => esc(`<b>${titulo}</b><br>${pct(base ? n / base : 0)} ${rotBase}<br>${R(valor)}${n ? ` · ticket ${R(valor / n)}` : ''}`);
+  const maior = TIPOS.filter(([k]) => g[k].n).sort((a, b) => g[b[0]].n - g[a[0]].n)[0];
   // Rosca em SVG (fatias por quantidade de vendas), 2px de espaço entre as fatias
   const R0 = 54, R1 = 34, C = 64;
   let ang = -Math.PI / 2;
   const fatias = TIPOS.filter(([k]) => g[k].n).map(([k, nome, cor]) => {
     const frac = g[k].n / totN, a0 = ang, a1 = ang + frac * 2 * Math.PI; ang = a1;
-    const t = dica(nome, g[k].n, totN, 'das cobranças', g[k].v);
+    const t = dica(nome, g[k].n, totN, 'das vendas', g[k].v);
     if (frac >= 0.9999) return `<circle class="fatia" data-tip="${t}" cx="${C}" cy="${C}" r="${(R0 + R1) / 2}" fill="none" stroke="${cor}" stroke-width="${R0 - R1}"></circle>`;
     const pt = (r, a) => `${(C + r * Math.cos(a)).toFixed(2)} ${(C + r * Math.sin(a)).toFixed(2)}`;
     const big = a1 - a0 > Math.PI ? 1 : 0;
     return `<path d="M ${pt(R0, a0)} A ${R0} ${R0} 0 ${big} 1 ${pt(R0, a1)} L ${pt(R1, a1)} A ${R1} ${R1} 0 ${big} 0 ${pt(R1, a0)} Z" fill="${cor}" stroke="var(--surface)" stroke-width="2" class="fatia" data-tip="${t}"></path>`;
   }).join('');
   const rosca = `<svg viewBox="0 0 128 128" width="150" height="150" role="img" aria-label="Formas de pagamento">${fatias}
-    <text x="64" y="62" text-anchor="middle" class="rosca-n">${totN}</text><text x="64" y="78" text-anchor="middle" class="rosca-rot">cobranças</text></svg>`;
-  const legenda = TIPOS.map(([k, nome, cor]) => `<tr${g[k].n ? ` data-tip="${dica(nome, g[k].n, totN, 'das cobranças', g[k].v)}"` : ' class="apagado"'}><td>${bolinha(cor, nome)}${nome}</td><td class="r">${g[k].n}</td><td class="r">${pct(totN ? g[k].n / totN : 0)}</td><td class="r">${R(g[k].v)}</td></tr>`).join('');
+    <text x="64" y="62" text-anchor="middle" class="rosca-n">${maior ? Math.round((g[maior[0]].n / totN) * 100) : 0}%</text><text x="64" y="78" text-anchor="middle" class="rosca-rot">${maior ? maior[1] : ''}</text></svg>`;
+  const legenda = TIPOS.map(([k, nome, cor]) => `<tr${g[k].n ? ` data-tip="${dica(nome, g[k].n, totN, 'das vendas', g[k].v)}"` : ' class="apagado"'}><td>${bolinha(cor, nome)}${nome}</td><td class="r"><b>${pct(totN ? g[k].n / totN : 0)}</b></td><td class="r">${R(g[k].v)}</td></tr>`).join('');
   // Parcelas do cartão
   const cart = pagas.filter((v) => tipoPg(v) === 'cartao');
   const parc = Array.from({ length: 12 }, (_, i) => ({ p: i + 1, n: 0, v: 0 }));
@@ -1414,11 +1415,11 @@ function graficosPagamento(pagas) {
   const maxN = Math.max(1, ...parc.map((x) => x.n));
   const media = cart.length ? cart.reduce((t, v) => t + (Number(v.parcelas) || 1), 0) / cart.length : 0;
   const barras = parc.map((x) => `<div class="pc-col" data-tip="${dica(x.p === 1 ? 'À vista (1x)' : `${x.p}x no cartão`, x.n, cart.length, 'do cartão', x.v)}">
-      <span class="pc-n">${x.n || ''}</span><span class="pc-barra" style="height:${x.n ? Math.max(4, (x.n / maxN) * 100) : 0}%"></span><span class="pc-rot">${x.p}x</span></div>`).join('');
+      <span class="pc-n">${x.n ? pct(x.n / cart.length).replace(',0%', '%') : ''}</span><span class="pc-barra" style="height:${x.n ? Math.max(4, (x.n / maxN) * 100) : 0}%"></span><span class="pc-rot">${x.p}x</span></div>`).join('');
   return `<div class="grid cols-2 mt">
-    <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">Cobranças do mês por forma de pagamento</p></div></div>
-      <div class="rosca-wrap">${rosca}<table class="num rosca-leg"><thead><tr><th></th><th class="r">Vendas</th><th class="r">%</th><th class="r">Valor</th></tr></thead><tbody>${legenda}</tbody></table></div></div>
-    <div class="card"><div class="card-head"><div><h2>🔢 Parcelas no cartão</h2><p class="muted">${cart.length} venda(s) no cartão · média de ${media.toFixed(1).replace('.', ',')} parcelas</p></div></div>
+    <div class="card"><div class="card-head"><div><h2>💳 Formas de pagamento</h2><p class="muted">% das vendas do mês em cada forma de pagamento</p></div></div>
+      <div class="rosca-wrap">${rosca}<table class="num rosca-leg"><thead><tr><th></th><th class="r">% das vendas</th><th class="r">Valor</th></tr></thead><tbody>${legenda}</tbody></table></div></div>
+    <div class="card"><div class="card-head"><div><h2>🔢 Parcelas no cartão</h2><p class="muted">% das vendas no cartão em cada parcela · média de ${media.toFixed(1).replace('.', ',')} parcelas</p></div></div>
       ${cart.length ? `<div class="pc-graf">${barras}</div><p class="nota">Acima de 1x, o cliente paga os juros do parcelamento: por isso a venda em 12x sai por mais que a à vista.</p>` : '<div class="vazio">Nenhuma venda no cartão neste mês.</div>'}</div>
   </div>`;
 }

@@ -503,7 +503,7 @@ b.neg { color: var(--bad); }
 
 /* ---------- Gráficos de pagamento ---------- */
 .rosca-wrap { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
-.rosca-n { font-size: 22px; font-weight: 700; fill: var(--ink); font-variant-numeric: tabular-nums; }
+.rosca-n { font-size: 20px; font-weight: 700; fill: var(--ink); font-variant-numeric: tabular-nums; }
 .rosca-rot { font-size: 9px; fill: var(--ink-2); }
 .rosca-leg { flex: 1; min-width: 220px; font-size: 13px; }
 .rosca-leg td, .rosca-leg th { padding: 6px 4px; }
@@ -512,7 +512,7 @@ b.neg { color: var(--bad); }
 .pc-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
 .pc-barra { width: 100%; max-width: 28px; background: #2f6fde; border-radius: 4px 4px 0 0; }
 .pc-col:hover .pc-barra { opacity: .8; }
-.pc-n { font-size: 11px; font-weight: 700; color: var(--ink); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+.pc-n { font-size: 10px; white-space: nowrap; font-weight: 700; color: var(--ink); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
 .pc-rot { font-size: 11px; color: var(--ink-2); margin-top: 4px; }
 .fatia { cursor: pointer; transition: opacity .12s; }
 .rosca-wrap svg:hover .fatia { opacity: .55; }
