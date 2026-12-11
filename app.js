@@ -182,9 +182,9 @@ const vendasDoMes = (m) => S.vendas.filter((v) => v.status === 'paid' && mesVend
 // Desempenho e resultado fecham até ontem: o dia de hoje só entra depois da meia-noite
 const ontemStr = () => somaDias(hojeStr(), -1);
 // ---------- Período global (Visão geral, Vendas, Campanhas, Funil; Financeiro e Lançamentos só por mês) ----------
-const PERIODOS = { mes: 'Este mês até ontem', ontem: 'Ontem', '7d': 'Últimos 7 dias', mespassado: 'Mês passado', hoje: 'Hoje' };
-const PER_VIEW = { geral: ['mes', 'ontem', '7d', 'mespassado'], vendas: ['mes', 'hoje', 'ontem', '7d', 'mespassado'], ads: ['mes', 'hoje', 'ontem', '7d', 'mespassado'], funil: ['mes', 'ontem', '7d', 'mespassado'], fin: ['mes', 'mespassado'], lanc: ['mes', 'mespassado'] };
-const ehPerDias = () => ['ontem', '7d', 'hoje'].includes(S.periodo);
+const PERIODOS = { mes: 'Este mês até ontem', ontem: 'Ontem', '7d': 'Últimos 7 dias', mespassado: 'Mês passado', tudo: 'Todo o tempo', hoje: 'Hoje' };
+const PER_VIEW = { geral: ['mes', 'ontem', '7d', 'mespassado', 'tudo'], vendas: ['mes', 'hoje', 'ontem', '7d', 'mespassado', 'tudo'], ads: ['mes', 'hoje', 'ontem', '7d', 'mespassado', 'tudo'], funil: ['mes', 'ontem', '7d', 'mespassado'], fin: ['mes', 'mespassado'], lanc: ['mes', 'mespassado'] };
+const ehPerDias = () => ['ontem', '7d', 'hoje', 'tudo'].includes(S.periodo);
 function setPeriodo(k) {
   S.periodo = k;
   const atual = mesDe(hojeStr());
@@ -196,6 +196,10 @@ function periodoAtual() {
   if (S.periodo === 'ontem') return { tipo: 'dias', ini: ontem, fim: ontem, rot: `ontem, ${dataBRc(ontem)}`, curto: 'Ontem' };
   if (S.periodo === '7d') return { tipo: 'dias', ini: somaDias(ontem, -6), fim: ontem, rot: `últimos 7 dias (${dataBRc(somaDias(ontem, -6))} a ${dataBRc(ontem)})`, curto: '7 dias' };
   if (S.periodo === 'hoje') return { tipo: 'dias', ini: hoje, fim: hoje, rot: 'hoje (parcial, ainda em andamento)', curto: 'Hoje' };
+  if (S.periodo === 'tudo') {
+    const ini = [...S.vendas.map((v) => diaLocal(v.data_venda)), ...S.gastos.map((g) => g.data), ...S.ads.map((a) => a.data)].sort()[0] || ontem;
+    return { tipo: 'dias', ini, fim: ontem, rot: `todo o histórico (${dataBRc(ini)} a ${dataBRc(ontem)})`, curto: 'Todo o tempo', tudo: true };
+  }
   const fim = fimMes(S.mes) < ontem ? fimMes(S.mes) : ontem;
   return { tipo: 'mes', mes: S.mes, ini: inicioMes(S.mes), fim, rot: fim < fimMes(S.mes) ? `${nomeMes(S.mes)} até ontem` : nomeMes(S.mes), curto: nomeMesC(S.mes) };
 }
@@ -419,7 +423,8 @@ function render() {
   perBox.classList.toggle('hidden', !opcoes.length);
   perBox.innerHTML = opcoes.map((k) => `<button type="button" data-per="${k}" class="${S.periodo === k ? 'ativo' : ''}">${k === 'mes' && (S.view === 'fin' || S.view === 'lanc') ? 'Este mês' : PERIODOS[k]}</button>`).join('');
   perBox.querySelectorAll('[data-per]').forEach((b) => b.onclick = () => { setPeriodo(b.dataset.per); render(); });
-  document.getElementById('mes-nav').classList.toggle('hidden', !usaMes || (ehPerDias() && opcoes.includes(S.periodo)));
+  document.getElementById('mes-nav').classList.toggle('hidden', !usaMes);
+  document.getElementById('mes-nav').classList.toggle('invisivel', usaMes && ehPerDias() && opcoes.includes(S.periodo));
   document.getElementById('regime').classList.toggle('hidden', !usaRegime);
   const sub = {
     geral: 'Faturamento, investimento, vendas por produto e o resultado projetado do mês.',
@@ -833,7 +838,7 @@ function viewPerformanceDias(el, per) {
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
   });
   el.innerHTML = `
-    <div class="regime-aviso fechado">📌 Mostrando <b>${esc(per.rot)}</b>. Os custos fixos entram na proporção dos ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}.</div>
+    <div class="regime-aviso fechado">📌 Mostrando <b>${esc(per.rot)}</b>. Os custos fixos entram na proporção dos ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}.${per.tudo ? ' Os custos fixos só existem na Central a partir de dez/26; antes disso o lucro aparece maior do que foi.' : ''}</div>
     <div class="grid kpis mt">
       <div class="card kpi"><div class="rotulo">💰 Faturamento bruto</div><div class="valor">${R(bruto)}</div><div class="det">${nVendas} vendas · ticket médio ${R(nVendas ? bruto / nVendas : 0)}</div></div>
       <div class="card kpi"><div class="rotulo">📣 Investimento em anúncios</div><div class="valor">${R(invest)}</div><div class="det">CPA ${R(nVendas ? invest / nVendas : 0)} · <a href="#ads" class="link">ver campanhas →</a></div></div>
@@ -863,7 +868,7 @@ function viewPerformanceDias(el, per) {
     ${cardMesAMes(S.mes)}`;
   ligarMesAMes(el);
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
-    aria: 'Investimento e faturamento por dia', cada: 1, semClique: true,
+    aria: 'Investimento e faturamento por dia', cada: Math.max(1, Math.ceil(dias.length / 14)), semClique: true,
     rotulo: (x) => dataBRc(x.d).slice(0, 5),
     tip: (x) => `<div class="t">${dataBRc(x.d)}</div>
       <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
