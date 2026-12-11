@@ -1031,10 +1031,21 @@ function viewAds(el) {
   };
   const ads = agrupa('ad_id').map((a) => ({ ...a, nome: a.linhas[0].ad_nome || a.nome }));
   const minimo = 50;
-  const ranqueados = ads.filter((a) => a.t.gasto >= minimo).sort((a, b) => (b.t.roas || 0) - (a.t.roas || 0) || b.t.compras - a.t.compras);
-  const poucos = ads.filter((a) => a.t.gasto < minimo).sort((a, b) => b.t.gasto - a.t.gasto);
-  const camps = agrupa('campanha').sort((a, b) => b.t.gasto - a.t.gasto);
-  const medalha = (i) => (i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '');
+  // Ordenação clicando no título da coluna (CPA e CPM: menor primeiro; o resto: maior primeiro)
+  S.ordemAds ||= { k: 'roas', dir: -1 };
+  S.ordemCamp ||= { k: 'gasto', dir: -1 };
+  const ordenar = (lista, o) => lista.sort((a, b) => {
+    if (o.k === 'nome') return o.dir * a.nome.localeCompare(b.nome, 'pt-BR');
+    const x = a.t[o.k], y = b.t[o.k], fx = isFinite(x), fy = isFinite(y);
+    if (fx !== fy) return fx ? -1 : 1;
+    return o.dir * ((x || 0) - (y || 0)) || b.t.gasto - a.t.gasto;
+  });
+  const ranqueados = ordenar(ads.filter((a) => a.t.gasto >= minimo), S.ordemAds);
+  const poucos = ordenar(ads.filter((a) => a.t.gasto < minimo), S.ordemAds);
+  const camps = ordenar(agrupa('campanha'), S.ordemCamp);
+  const comMedalha = S.ordemAds.k === 'roas' && S.ordemAds.dir === -1;
+  const medalha = (i) => (!comMedalha ? '' : i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '');
+  const th = (tab, k, rot, cls = 'r') => { const o = tab === 'ads' ? S.ordemAds : S.ordemCamp; const at = o.k === k; return `<th class="${cls} ordenavel${at ? ' ativo' : ''}" data-ord="${tab}:${k}" title="Clique para ordenar">${rot}<span class="seta">${at ? (o.dir === -1 ? '▼' : '▲') : '↕'}</span></th>`; };
   const linhaAd = (a, i) => `<tr style="cursor:default">
       <td class="desc ad-nome" title="${esc(a.nome)}">${medalha(i)}${esc(a.nome)}<small>${esc(a.campanha || '')}${a.conjunto ? ' · ' + esc(a.conjunto) : ''}</small></td>
       <td class="r">${chipRoas(a.t.roas)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${a.t.compras}</td><td class="r">${Rn(a.t.cpa)}</td>
@@ -1055,13 +1066,13 @@ function viewAds(el) {
     </div>
 
     <div class="card mt">
-      <div class="card-head"><div><h2>Anúncios campeões</h2><p class="muted">Ranking por ROAS (Meta), só anúncios com pelo menos ${R(minimo)} de gasto no período</p></div></div>
+      <div class="card-head"><div><h2>Anúncios campeões</h2><p class="muted">Clique no título de uma coluna para ordenar por ela · ranking com anúncios de pelo menos ${R(minimo)} de gasto no período</p></div></div>
       <div class="tabela-wrap"><table class="num">
-        <thead><tr><th>Anúncio</th><th class="r">ROAS</th><th class="r">Gasto</th><th class="r">Compras</th><th class="r">CPA</th><th class="r esconde-mobile">Hook</th><th class="r esconde-mobile">Retenção</th><th class="r esconde-mobile">CTR</th><th class="r esconde-mobile">CPM</th></tr></thead>
+        <thead><tr>${th('ads', 'nome', 'Anúncio', '')}${th('ads', 'roas', 'ROAS')}${th('ads', 'gasto', 'Gasto')}${th('ads', 'compras', 'Vendas')}${th('ads', 'cpa', 'CPA')}${th('ads', 'hook', 'Hook', 'r esconde-mobile')}${th('ads', 'ret', 'Retenção', 'r esconde-mobile')}${th('ads', 'ctr', 'CTR', 'r esconde-mobile')}${th('ads', 'cpm', 'CPM', 'r esconde-mobile')}</tr></thead>
         <tbody>${ranqueados.map(linhaAd).join('') || '<tr><td colspan="9" class="vazio">Sem anúncios com gasto suficiente no período.</td></tr>'}
         ${poucos.length ? `<tr style="cursor:default"><td colspan="9" class="grupo-sub">Pouco gasto ainda (menos de ${R(minimo)})</td></tr>${poucos.map((a) => linhaAd(a, 99)).join('')}` : ''}</tbody>
       </table></div>
-      <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ROAS e compras por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.</p>
+      <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ROAS e vendas por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.</p>
     </div>
 
     <div class="card mt">
@@ -1072,10 +1083,17 @@ function viewAds(el) {
     <div class="grid cols-2 mt">
       <div class="card" style="grid-column:1/-1">
         <div class="card-head"><h2>Por campanha</h2></div>
-        <div class="tabela-wrap"><table class="num"><thead><tr><th>Campanha</th><th class="r">Gasto</th><th class="r">ROAS</th><th class="r">Compras</th><th class="r">CPA</th><th class="r esconde-mobile">CTR</th></tr></thead>
+        <div class="tabela-wrap"><table class="num"><thead><tr>${th('camp', 'nome', 'Campanha', '')}${th('camp', 'gasto', 'Gasto')}${th('camp', 'roas', 'ROAS')}${th('camp', 'compras', 'Vendas')}${th('camp', 'cpa', 'CPA')}${th('camp', 'ctr', 'CTR', 'r esconde-mobile')}</tr></thead>
         <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
       </div>
     </div>`;
+  el.querySelectorAll('[data-ord]').forEach((h) => h.onclick = () => {
+    const [tab, k] = h.dataset.ord.split(':');
+    const chave = tab === 'ads' ? 'ordemAds' : 'ordemCamp';
+    const menorMelhor = k === 'cpa' || k === 'cpm' || k === 'nome';
+    S[chave] = S[chave].k === k ? { k, dir: -S[chave].dir } : { k, dir: menorMelhor ? 1 : -1 };
+    render();
+  });
 
 }
 

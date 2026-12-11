@@ -523,3 +523,8 @@ b.neg { color: var(--bad); }
 /* ---------- Filtro de período ---------- */
 .periodo button { white-space: nowrap; }
 @media (max-width: 760px) { .top-actions { flex-wrap: wrap; } .periodo { order: -1; width: 100%; overflow-x: auto; } }
+th.ordenavel { cursor: pointer; user-select: none; white-space: nowrap; }
+th.ordenavel:hover { color: var(--ink); }
+th.ordenavel .seta { margin-left: 4px; font-size: 9px; opacity: .45; }
+th.ordenavel.ativo { color: var(--accent); }
+th.ordenavel.ativo .seta { opacity: 1; }
