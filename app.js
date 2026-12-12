@@ -743,7 +743,7 @@ function blocoEquilibrio(p, nVendas) {
   </div>`;
 }
 
-const META_FOLGA_DIA = 400; // acima disto de lucro líquido no dia = acima da meta
+const META_FOLGA_DIA = 500; // acima disto de lucro líquido no dia = acima da meta
 // Dia a dia: lucro líquido de cada dia (custos fixos divididos pelos dias do mês) e medalhas 🥇🥈🥉 para os 3 melhores dias lucrativos
 function diaADia(dias, vendasSet, gastosSet) {
   const fixosMes = {};
@@ -887,7 +887,7 @@ function viewPerformanceDias(el, per) {
       ${cardProdutos(vendasP, reembP, 'do período')}
     </div>
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🛑 abaixo da meta (prejuízo no dia) · ✅ dentro da meta (lucro de R$ 0 a R$ ${META_FOLGA_DIA}) · ⭐️ acima da meta (lucro acima de R$ ${META_FOLGA_DIA}) <span>· meta = ponto de equilíbrio do dia · lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia</span></p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas"><b>🛑 Abaixo da meta:</b> o dia não se pagou · <b>✅ Dentro da meta:</b> o dia se pagou e sobrou até R$ ${META_FOLGA_DIA} · <b>⭐️ Acima da meta:</b> sobraram mais de R$ ${META_FOLGA_DIA} <span>· "se pagar" = cobrir anúncios, gateway, impostos e a parte do dia nos custos fixos (meta = ponto de equilíbrio)</span></p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
