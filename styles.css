@@ -537,4 +537,7 @@ th.ordenavel.ativo .seta { opacity: 1; }
   .mes-nav.invisivel { visibility: hidden; }
 }
 @media (max-width: 760px) { .mes-nav.invisivel { display: none; } }
-.medalha-dia { font-size: 17px; }
+.chart text.medalha-dia { font-size: 24px; }
+.chart text.icone-dia { font-size: 15px; }
+.legenda-medalhas { margin-top: 2px !important; font-size: 12px; }
+.legenda-medalhas span { color: var(--ink-3); }

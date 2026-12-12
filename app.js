@@ -587,7 +587,7 @@ function blocoRegimes(mes) {
 }
 
 function graficoBarras(alvo, serie, opts = {}) {
-  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 220 : 260, ml = 56, mr = 8, mt = serie.some((d) => d.medalha) ? 30 : 10, mb = 28;
+  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 230 : 280, ml = 56, mr = 8, mt = serie.some((d) => d.medalha) ? 38 : 10, mb = 28;
   const cada = opts.cada ? (W < 500 ? opts.cada * 2 : opts.cada) : (W < 500 ? 2 : 1);
   const iw = W - ml - mr, ih = H - mt - mb;
   const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]));
@@ -612,7 +612,7 @@ function graficoBarras(alvo, serie, opts = {}) {
     const x1 = cx - barra - 1, x2 = cx + 1;
     s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
     s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
-    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - 6}" text-anchor="middle" class="medalha-dia">${d.medalha}</text>`;
+    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - (d.podio ? 10 : 7)}" text-anchor="middle" class="${d.podio ? 'medalha-dia' : 'icone-dia'}">${d.medalha}</text>`;
     if (i % cada === (cada - 1) % cada || cada === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${opts.rotulo ? opts.rotulo(d) : nomeMesC(d.m)}</text>`;
     s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
   });
@@ -757,7 +757,8 @@ function diaADia(dias, vendasSet, gastosSet) {
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN, fixosDia: fixosMes[mm], lucro: fechado && (fat || inv) ? fat - taxas - inv - fixosMes[mm] : NaN };
   });
   const MED = ['🥇', '🥈', '🥉'];
-  serie.filter((x) => x.lucro > 0).sort((a, b) => b.lucro - a.lucro).slice(0, 3).forEach((x, i) => { x.medalha = MED[i]; });
+  serie.filter((x) => x.lucro > 0).sort((a, b) => b.lucro - a.lucro).slice(0, 3).forEach((x, i) => { x.medalha = MED[i]; x.podio = true; });
+  for (const x of serie) if (!x.medalha && isFinite(x.lucro)) x.medalha = x.lucro > 0 ? '✅' : '🔻';
   return serie;
 }
 const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}</div>
@@ -880,7 +881,7 @@ function viewPerformanceDias(el, per) {
       ${cardProdutos(vendasP, reembP, 'do período')}
     </div>
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento · 🥇🥈🥉 os 3 dias de maior lucro líquido</p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🥇🥈🥉 os 3 dias de maior lucro líquido · ✅ dia com lucro · 🔻 dia com prejuízo <span>(lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia)</span></p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
@@ -945,7 +946,7 @@ function viewPerformance(el) {
     </div>
 
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento · 🥇🥈🥉 os 3 dias de maior lucro líquido</p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🥇🥈🥉 os 3 dias de maior lucro líquido · ✅ dia com lucro · 🔻 dia com prejuízo <span>(lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia)</span></p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
