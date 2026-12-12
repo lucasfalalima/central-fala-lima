@@ -612,7 +612,7 @@ function graficoBarras(alvo, serie, opts = {}) {
     const x1 = cx - barra - 1, x2 = cx + 1;
     s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
     s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
-    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - (d.podio ? 10 : 7)}" text-anchor="middle" class="${d.podio ? 'medalha-dia' : 'icone-dia'}">${d.medalha}</text>`;
+    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - 8}" text-anchor="middle" class="icone-dia">${d.medalha}</text>`;
     if (i % cada === (cada - 1) % cada || cada === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${opts.rotulo ? opts.rotulo(d) : nomeMesC(d.m)}</text>`;
     s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
   });
@@ -743,6 +743,7 @@ function blocoEquilibrio(p, nVendas) {
   </div>`;
 }
 
+const META_FOLGA_DIA = 400; // acima disto de lucro líquido no dia = acima da meta
 // Dia a dia: lucro líquido de cada dia (custos fixos divididos pelos dias do mês) e medalhas 🥇🥈🥉 para os 3 melhores dias lucrativos
 function diaADia(dias, vendasSet, gastosSet) {
   const fixosMes = {};
@@ -756,16 +757,21 @@ function diaADia(dias, vendasSet, gastosSet) {
     const fechado = d <= ontemStr();
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN, fixosDia: fixosMes[mm], lucro: fechado && (fat || inv) ? fat - taxas - inv - fixosMes[mm] : NaN };
   });
-  const MED = ['🥇', '🥈', '🥉'];
-  serie.filter((x) => x.lucro > 0).sort((a, b) => b.lucro - a.lucro).slice(0, 3).forEach((x, i) => { x.medalha = MED[i]; x.podio = true; });
-  for (const x of serie) if (!x.medalha && isFinite(x.lucro)) x.medalha = x.lucro > 0 ? '✅' : '🔻';
+  // Meta do dia = ponto de equilíbrio (lucro líquido ≥ 0). Acima da meta = sobra maior que META_FOLGA_DIA.
+  for (const x of serie) {
+    if (!isFinite(x.lucro)) continue;
+    x.medalha = x.lucro < 0 ? '🛑' : x.lucro > META_FOLGA_DIA ? '⭐️' : '✅';
+    x.metaTxt = x.lucro < 0 ? 'Abaixo da meta' : x.lucro > META_FOLGA_DIA ? 'Acima da meta' : 'Dentro da meta';
+    const c = x.rec ? (vendasSet.filter((v) => diaLocal(v.data_venda) === x.d).reduce((t, v) => t + custoVenda(v) + impostoVenda(v), 0) / x.rec) : ALIQ_TOTAL + 0.03;
+    x.empate = (x.desp + x.fixosDia) / (1 - c);
+  }
   return serie;
 }
-const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}</div>
+const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}${x.metaTxt ? ` · ${x.metaTxt}` : ''}</div>
       <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
       <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
       <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>
-      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
+      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span>Para empatar o dia</span><b class="num">${R(x.empate)}${x.desp ? ` · ROAS ${fmtRoas(x.empate / x.desp)}` : ''}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
 
 // Card de vendas por produto para qualquer conjunto de vendas (mês ou período)
 function cardProdutos(vendasMes, reemb, rotPeriodo) {
@@ -881,7 +887,7 @@ function viewPerformanceDias(el, per) {
       ${cardProdutos(vendasP, reembP, 'do período')}
     </div>
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🥇🥈🥉 os 3 dias de maior lucro líquido · ✅ dia com lucro · 🔻 dia com prejuízo <span>(lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia)</span></p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🛑 abaixo da meta (prejuízo no dia) · ✅ dentro da meta (lucro de R$ 0 a R$ ${META_FOLGA_DIA}) · ⭐️ acima da meta (lucro acima de R$ ${META_FOLGA_DIA}) <span>· meta = ponto de equilíbrio do dia · lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia</span></p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
@@ -946,7 +952,7 @@ function viewPerformance(el) {
     </div>
 
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🥇🥈🥉 os 3 dias de maior lucro líquido · ✅ dia com lucro · 🔻 dia com prejuízo <span>(lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia)</span></p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🛑 abaixo da meta (prejuízo no dia) · ✅ dentro da meta (lucro de R$ 0 a R$ ${META_FOLGA_DIA}) · ⭐️ acima da meta (lucro acima de R$ ${META_FOLGA_DIA}) <span>· meta = ponto de equilíbrio do dia · lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia</span></p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
