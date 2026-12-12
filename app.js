@@ -587,7 +587,7 @@ function blocoRegimes(mes) {
 }
 
 function graficoBarras(alvo, serie, opts = {}) {
-  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 220 : 260, ml = 56, mr = 8, mt = 10, mb = 28;
+  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 220 : 260, ml = 56, mr = 8, mt = serie.some((d) => d.medalha) ? 30 : 10, mb = 28;
   const cada = opts.cada ? (W < 500 ? opts.cada * 2 : opts.cada) : (W < 500 ? 2 : 1);
   const iw = W - ml - mr, ih = H - mt - mb;
   const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]));
@@ -612,6 +612,7 @@ function graficoBarras(alvo, serie, opts = {}) {
     const x1 = cx - barra - 1, x2 = cx + 1;
     s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
     s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
+    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - 6}" text-anchor="middle" class="medalha-dia">${d.medalha}</text>`;
     if (i % cada === (cada - 1) % cada || cada === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${opts.rotulo ? opts.rotulo(d) : nomeMesC(d.m)}</text>`;
     s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
   });
@@ -742,6 +743,29 @@ function blocoEquilibrio(p, nVendas) {
   </div>`;
 }
 
+// Dia a dia: lucro líquido de cada dia (custos fixos divididos pelos dias do mês) e medalhas 🥇🥈🥉 para os 3 melhores dias lucrativos
+function diaADia(dias, vendasSet, gastosSet) {
+  const fixosMes = {};
+  const serie = dias.map((d) => {
+    const mm = mesDe(d);
+    fixosMes[mm] ??= projecaoMes(mm).real.fixos / diasDoMes(mm).length;
+    const inv = gastosSet.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
+    const vs = vendasSet.filter((v) => diaLocal(v.data_venda) === d);
+    const fat = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
+    const taxas = vs.reduce((t, v) => t + custoVenda(v) + impostoVenda(v), 0);
+    const fechado = d <= ontemStr();
+    return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN, fixosDia: fixosMes[mm], lucro: fechado && (fat || inv) ? fat - taxas - inv - fixosMes[mm] : NaN };
+  });
+  const MED = ['🥇', '🥈', '🥉'];
+  serie.filter((x) => x.lucro > 0).sort((a, b) => b.lucro - a.lucro).slice(0, 3).forEach((x, i) => { x.medalha = MED[i]; });
+  return serie;
+}
+const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}</div>
+      <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
+      <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
+      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>
+      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
+
 // Card de vendas por produto para qualquer conjunto de vendas (mês ou período)
 function cardProdutos(vendasMes, reemb, rotPeriodo) {
   // Vendas por produto, com conversão do order bump e do upsell sobre as vendas do TAE
@@ -831,12 +855,7 @@ function viewPerformanceDias(el, per) {
   const roasMin = invest ? (fixos / invest + 1) / (1 - c) : NaN;
   const sinal = (v) => `${v < 0 ? '−' : '+'}${R(Math.abs(v))}`;
   const linha = (rot, v, neg) => `<tr style="cursor:default"><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(v))}</td></tr>`;
-  const porDia = dias.map((d) => {
-    const inv = gastosP.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
-    const vs = vendasP.filter((v) => diaLocal(v.data_venda) === d);
-    const fat = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
-    return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
-  });
+  const porDia = diaADia(dias, vendasP, gastosP);
   el.innerHTML = `
     <div class="regime-aviso fechado">📌 Mostrando <b>${esc(per.rot)}</b>. Os custos fixos entram na proporção dos ${dias.length} ${dias.length === 1 ? 'dia' : 'dias'}.${per.tudo ? ' Os custos fixos só existem na Central a partir de dez/26; antes disso o lucro aparece maior do que foi.' : ''}</div>
     <div class="grid kpis mt">
@@ -861,7 +880,7 @@ function viewPerformanceDias(el, per) {
       ${cardProdutos(vendasP, reembP, 'do período')}
     </div>
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento · 🥇🥈🥉 os 3 dias de maior lucro líquido</p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
@@ -870,10 +889,7 @@ function viewPerformanceDias(el, per) {
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
     aria: 'Investimento e faturamento por dia', cada: Math.max(1, Math.ceil(dias.length / 14)), semClique: true,
     rotulo: (x) => dataBRc(x.d).slice(0, 5),
-    tip: (x) => `<div class="t">${dataBRc(x.d)}</div>
-      <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
-      <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
-      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>`,
+    tip: tipDia,
   });
 }
 
@@ -896,12 +912,7 @@ function viewPerformance(el) {
 
   const reemb = reembolsosDoMes(m);
   const dias = diasDoMes(m);
-  const porDia = dias.map((d) => {
-    const inv = gastosMes.filter((g) => g.data === d).reduce((t, g) => t + Number(g.gasto), 0);
-    const vs = vendasMes.filter((v) => diaLocal(v.data_venda) === d);
-    const fat = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
-    return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN };
-  });
+  const porDia = diaADia(dias, vendasMes, gastosMes);
   const ateHoje = porDia.filter((x) => x.d <= hojeStr());
   const linhaProj = (rot, a, b, neg = false, forte = false) => `<tr style="cursor:default"${forte ? ' class="linha-total"' : ''}><td>${rot}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(a))}</td><td class="r">${neg ? '−' : ''}${R(Math.abs(b))}</td></tr>`;
 
@@ -934,7 +945,7 @@ function viewPerformance(el) {
     </div>
 
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento</p></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento · 🥇🥈🥉 os 3 dias de maior lucro líquido</p></div>
         <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
       <div id="graf-dia"></div>
     </div>
@@ -944,10 +955,7 @@ function viewPerformance(el) {
   graficoBarras(el.querySelector('#graf-dia'), porDia, {
     aria: 'Investimento e faturamento por dia', cada: 5, semClique: true,
     rotulo: (x) => x.d.slice(8, 10),
-    tip: (x) => `<div class="t">${dataBRc(x.d)}</div>
-      <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
-      <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
-      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>`,
+    tip: tipDia,
   });
 }
 
