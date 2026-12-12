@@ -770,8 +770,9 @@ function diaADia(dias, vendasSet, gastosSet) {
 const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}${x.metaTxt ? ` · ${x.metaTxt}` : ''}</div>
       <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
       <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
-      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas · ROAS</span><b class="num">${x.n} · ${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>
-      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span>Para empatar o dia</span><b class="num">${R(x.empate)}${x.desp ? ` · ROAS ${fmtRoas(x.empate / x.desp)}` : ''}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
+      <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas</span><b class="num">${x.n}</b></div>
+      <div class="r"><span>ROAS</span><b class="num">${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>
+      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
 
 // Card de vendas por produto para qualquer conjunto de vendas (mês ou período)
 function cardProdutos(vendasMes, reemb, rotPeriodo) {
