@@ -683,7 +683,7 @@ function projecaoMes(m) {
     ? { bruto: bruto * fator, gateway: gateway * fator, impostos: impostos * fator, custosVenda: custosVenda * fator, invest: invest * fator, fixos, resultado: 0 }
     : { ...real };
   proj.resultado = proj.bruto - proj.custosVenda - proj.invest - proj.fixos;
-  return { real, proj, passados, total, corrente, fixosPorCat };
+  return { m, real, proj, passados, total, corrente, fixosPorCat };
 }
 
 /* =========================================================
@@ -713,9 +713,18 @@ function equilibrio(p, nVendas) {
   return { c, roas, margem, meta, ticket, falta, restantes, ritmo, roasMin, diaEmpate };
 }
 const fmtRoas = (r) => (isFinite(r) ? r.toFixed(2).replace('.', ',') : '—');
+// Margens do mês (até ontem): líquida (depois de tudo) e sem o pró-labore (antes das retiradas do sócio)
+function margensMes(p) {
+  const fr = p.corrente && p.total ? p.passados / p.total : 1;
+  const lucro = p.real.bruto - p.real.custosVenda - p.real.invest - p.real.fixos * fr;
+  const cPro = catNome('Pró-labore e retiradas');
+  const pro = S.lanc.filter((l) => l.tipo === 'despesa' && l.categoria_id === cPro).reduce((t, l) => t + valorComp(l, p.m), 0) * fr;
+  return { lucro, liquida: p.real.bruto ? lucro / p.real.bruto : NaN, semPro: p.real.bruto ? (lucro + pro) / p.real.bruto : NaN };
+}
 function blocoEquilibrio(p, nVendas) {
   if (!p.real.fixos) return '';
   const e = equilibrio(p, nVendas);
+  const mg = margensMes(p);
   const titulo = '<h2>⚖️ Ponto de equilíbrio</h2>';
   if (!isFinite(e.meta)) return `<div class="card mt equilibrio"><div class="card-head"><div>${titulo}<p class="muted">Com o ROAS atual (${fmtRoas(e.roas)}), cada venda não paga nem o anúncio e as taxas. Não existe faturamento que empate o mês sem melhorar o ROAS.</p></div></div></div>`;
   const pctReal = Math.min(100, (p.real.bruto / e.meta) * 100);
@@ -738,7 +747,7 @@ function blocoEquilibrio(p, nVendas) {
       ${p.corrente && e.falta > 0 ? `<div><span>Falta faturar</span><b class="num">${R(e.falta)}</b><small>${isFinite(e.ticket) && e.falta ? `≈ ${Math.ceil(e.falta / e.ticket)} vendas de ${R(e.ticket)}` : ''}</small></div>
       <div><span>Por dia, até o fim do mês</span><b class="num">${R(porDia)}</b><small>nos ${e.restantes} dias restantes · ritmo atual ${R(e.ritmo)}/dia</small></div>` : ''}
       <div><span>ROAS para empatar</span><b class="num ${e.roas >= e.roasMin ? 'pos' : 'neg'}">${fmtRoas(e.roasMin)}</b><small>com a verba ${p.corrente ? 'projetada' : 'do mês'} de ${Rk(p.proj.invest)} · hoje ${fmtRoas(e.roas)}</small></div>
-      <div><span>Sobra de cada R$ 100 vendidos</span><b class="num">${R(e.margem * 100)}</b><small>depois de anúncio, gateway e impostos, para pagar os fixos</small></div>
+      <div title="Margem líquida = lucro líquido ÷ faturamento, com tudo descontado (inclusive o pró-labore). Margem de contribuição = o que sobra depois de anúncios, gateway e impostos, antes dos custos fixos."><span>Margem de lucro${p.corrente ? ' até ontem' : ''}</span><b class="num ${mg.liquida < 0 ? 'neg' : 'pos'}">${pct(mg.liquida)}</b><small>líquida, depois de tudo · sem o pró-labore: <strong>${pct(mg.semPro)}</strong> · contribuição: ${pct(e.margem)}</small></div>
     </div>
   </div>`;
 }
