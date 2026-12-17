@@ -587,19 +587,21 @@ function blocoRegimes(mes) {
 }
 
 function graficoBarras(alvo, serie, opts = {}) {
-  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 230 : 280, ml = 56, mr = 8, mt = serie.some((d) => d.medalha) ? 38 : 10, mb = 28;
+  const W = Math.max(300, Math.round(alvo.clientWidth || 720)), H = W < 500 ? 230 : 280, ml = 56, mr = 8, mt = 10, mb = 28;
   const cada = opts.cada ? (W < 500 ? opts.cada * 2 : opts.cada) : (W < 500 ? 2 : 1);
   const iw = W - ml - mr, ih = H - mt - mb;
-  const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]));
-  const passo = escalaPasso(max);
-  const topo = Math.ceil(max / passo) * passo;
-  const y = (v) => mt + ih - (v / topo) * ih;
+  const acums = serie.map((d) => d.acum).filter((v) => isFinite(v));
+  const max = Math.max(1, ...serie.flatMap((s) => [s.rec, s.desp]), ...acums);
+  const min = Math.min(0, ...acums);
+  const passo = escalaPasso(max - min);
+  const topo = Math.ceil(max / passo) * passo, piso = min < 0 ? min * 1.15 : 0;
+  const y = (v) => mt + ih - ((v - piso) / (topo - piso)) * ih;
   const bw = iw / serie.length;
   const barra = Math.min(16, (bw - 10) / 2);
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${opts.aria || 'Receita líquida e despesas nos últimos 12 meses'}">`;
-  for (let v = 0; v <= topo; v += passo) {
+  for (let v = Math.ceil(piso / passo) * passo; v <= topo + 1e-6; v += passo) {
     s += `<line class="grid-line" x1="${ml}" x2="${W - mr}" y1="${y(v)}" y2="${y(v)}"/>`;
-    s += `<text x="${ml - 8}" y="${y(v) + 4}" text-anchor="end" class="num">${Rk(v)}</text>`;
+    s += `<text x="${ml - 8}" y="${y(v) + 4}" text-anchor="end" class="num">${v < 0 ? '−' : ''}${Rk(Math.abs(v))}</text>`;
   }
   const rr = (x, top, w, h) => {
     if (h <= 0) return '';
@@ -612,11 +614,17 @@ function graficoBarras(alvo, serie, opts = {}) {
     const x1 = cx - barra - 1, x2 = cx + 1;
     s += `<path d="${rr(x1, y(d.rec), barra, y(0) - y(d.rec))}" fill="var(--receita)"/>`;
     s += `<path d="${rr(x2, y(d.desp), barra, y(0) - y(d.desp))}" fill="var(--despesa)"/>`;
-    if (d.medalha) s += `<text x="${cx}" y="${y(Math.max(d.rec, d.desp)) - 8}" text-anchor="middle" class="icone-dia">${d.medalha}</text>`;
     if (i % cada === (cada - 1) % cada || cada === 1) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${opts.rotulo ? opts.rotulo(d) : nomeMesC(d.m)}</text>`;
     s += `<rect class="hit" data-i="${i}" x="${ml + bw * i}" y="${mt}" width="${bw}" height="${ih}" rx="6"/>`;
   });
-  s += `<line class="base" x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}"/></svg>`;
+  s += `<line class="base" x1="${ml}" x2="${W - mr}" y1="${y(0)}" y2="${y(0)}"/>`;
+  // Linha do resultado acumulado (mesma escala em R$)
+  const pts = serie.map((d, i) => (isFinite(d.acum) ? [ml + bw * i + bw / 2, y(d.acum), d.acum] : null)).filter(Boolean);
+  if (pts.length) {
+    s += `<polyline class="linha-acum" points="${pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ')}"/>`;
+    s += pts.map((p) => `<circle class="ponto-acum${p[2] < 0 ? ' neg' : ''}" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3"/>`).join('');
+  }
+  s += '</svg>';
   alvo.className = 'chart';
   alvo.innerHTML = s;
   alvo.querySelectorAll('.hit').forEach((h) => {
@@ -766,22 +774,22 @@ function diaADia(dias, vendasSet, gastosSet) {
     const fechado = d <= ontemStr();
     return { d, rec: fat, desp: inv, n: vs.filter((v) => !ehBump(v)).length, roas: inv ? fat / inv : NaN, fixosDia: fixosMes[mm], lucro: fechado && (fat || inv) ? fat - taxas - inv - fixosMes[mm] : NaN };
   });
-  // Meta do dia = ponto de equilíbrio (lucro líquido ≥ 0). Acima da meta = sobra maior que META_FOLGA_DIA.
+  // Resultado acumulado (lucro líquido somado dia a dia, só dias fechados)
+  let acum = 0;
   for (const x of serie) {
     if (!isFinite(x.lucro)) continue;
-    x.medalha = x.lucro < 0 ? '🛑' : x.lucro > META_FOLGA_DIA ? '⭐️' : '✅';
-    x.metaTxt = x.lucro < 0 ? 'Abaixo da meta' : x.lucro > META_FOLGA_DIA ? 'Acima da meta' : 'Dentro da meta';
+    acum += x.lucro; x.acum = acum;
     const c = x.rec ? (vendasSet.filter((v) => diaLocal(v.data_venda) === x.d).reduce((t, v) => t + custoVenda(v) + impostoVenda(v), 0) / x.rec) : ALIQ_TOTAL + 0.03;
     x.empate = (x.desp + x.fixosDia) / (1 - c);
   }
   return serie;
 }
-const tipDia = (x) => `<div class="t">${x.medalha ? x.medalha + ' ' : ''}${dataBRc(x.d)}${x.metaTxt ? ` · ${x.metaTxt}` : ''}</div>
+const tipDia = (x) => `<div class="t">${dataBRc(x.d)}</div>
       <div class="r"><span><i style="background:var(--receita)"></i>Faturamento</span><b class="num">${R(x.rec)}</b></div>
       <div class="r"><span><i style="background:var(--despesa)"></i>Investimento</span><b class="num">${R(x.desp)}</b></div>
       <div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span>Vendas</span><b class="num">${x.n}</b></div>
       <div class="r"><span>ROAS</span><b class="num">${isFinite(x.roas) ? x.roas.toFixed(2).replace('.', ',') : '—'}</b></div>
-      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div>` : ''}`;
+      ${isFinite(x.lucro) ? `<div class="r"><span>Lucro líquido do dia</span><b class="num ${x.lucro < 0 ? 'neg' : 'pos'}">${x.lucro < 0 ? '−' : '+'}${R(Math.abs(x.lucro))}</b></div><div class="r"><span class="muted" style="font-size:11px">já descontados ${R(x.fixosDia)} de custos fixos do dia</span></div><div class="r" style="margin-top:4px;border-top:1px solid var(--line);padding-top:4px"><span><i class="leg-linha"></i>Resultado acumulado</span><b class="num ${x.acum < 0 ? 'neg' : 'pos'}">${x.acum < 0 ? '−' : '+'}${R(Math.abs(x.acum))}</b></div>` : ''}`;
 
 // Card de vendas por produto para qualquer conjunto de vendas (mês ou período)
 function cardProdutos(vendasMes, reemb, rotPeriodo) {
@@ -897,8 +905,8 @@ function viewPerformanceDias(el, per) {
       ${cardProdutos(vendasP, reembP, 'do período')}
     </div>
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas"><b>🛑 Abaixo da meta:</b> o dia não se pagou · <b>✅ Dentro da meta:</b> o dia se pagou e sobrou até R$ ${META_FOLGA_DIA} · <b>⭐️ Acima da meta:</b> sobraram mais de R$ ${META_FOLGA_DIA} <span>· "se pagar" = cobrir anúncios, gateway, impostos e a parte do dia nos custos fixos (meta = ponto de equilíbrio)</span></p></div>
-        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento e investimento por dia · a linha soma o lucro líquido do período, dia a dia</p></div>
+        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span><span><i class="leg-linha"></i>Resultado acumulado</span></div></div>
       <div id="graf-dia"></div>
     </div>
     ${cardMesAMes(S.mes)}`;
@@ -962,8 +970,8 @@ function viewPerformance(el) {
     </div>
 
     <div class="card mt">
-      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento bruto e investimento por dia</p><p class="muted legenda-medalhas">🛑 abaixo da meta (prejuízo no dia) · ✅ dentro da meta (lucro de R$ 0 a R$ ${META_FOLGA_DIA}) · ⭐️ acima da meta (lucro acima de R$ ${META_FOLGA_DIA}) <span>· meta = ponto de equilíbrio do dia · lucro líquido = faturamento − gateway − impostos − anúncios − a parte dos custos fixos do dia</span></p></div>
-        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span></div></div>
+      <div class="card-head"><div><h2>📅 Dia a dia</h2><p class="muted">Faturamento e investimento por dia · a linha soma o lucro líquido do período, dia a dia</p></div>
+        <div class="legend"><span><i style="background:var(--receita)"></i>Faturamento</span><span><i style="background:var(--despesa)"></i>Investimento</span><span><i class="leg-linha"></i>Resultado acumulado</span></div></div>
       <div id="graf-dia"></div>
     </div>
 
