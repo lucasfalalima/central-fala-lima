@@ -741,7 +741,7 @@ function blocoEquilibrio(p, nVendas) {
   if (!p.corrente) status = p.real.bruto >= e.meta ? `<span class="chip ok">✓ Empatou: faturou ${Rk(p.real.bruto)} para uma meta de ${Rk(e.meta)}</span>` : `<span class="chip bad">✗ Não empatou: faltaram ${Rk(e.meta - p.real.bruto)}</span>`;
   else if (e.falta === 0) status = '<span class="chip ok">✓ Meta batida: daqui pra frente é lucro</span>';
   else if (e.diaEmpate <= p.total) status = `<span class="chip ok">No ritmo atual, empata por volta do dia ${e.diaEmpate}</span>`;
-  else status = `<span class="chip bad">No ritmo atual, não empata: a projeção fica ${Rk(e.meta - p.proj.bruto)} abaixo</span>`;
+  else status = `<span class="chip bad">No ritmo atual, não empata: faltariam ${Rk(e.meta - p.proj.bruto)} de faturamento (resultado ${p.proj.resultado < 0 ? '−' : '+'}${Rk(Math.abs(p.proj.resultado))})</span>`;
   const porDia = e.restantes ? e.falta / e.restantes : 0;
   return `<div class="card mt equilibrio">
     <div class="card-head"><div>${titulo}<p class="muted">Faturamento que paga anúncios, gateway, impostos e custos fixos, com o ROAS e as taxas do mês</p></div>${status}</div>
