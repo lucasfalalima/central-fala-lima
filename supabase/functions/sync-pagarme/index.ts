@@ -50,13 +50,15 @@ function categoriaPorProduto(txt: string, cats: Record<string, string>) {
 }
 
 // Itens do pedido (produto e valor de cada um), para separar TAE, bump e upsell
+// Origem do pedido (metadados que o checkout manda: UTMs, oferta, página), para separar os funis
+const metaDoPedido = (o: any) => ({ metadata: o.metadata ?? null, code: o.code ?? null, items: (o.items ?? []).map((i: any) => ({ code: i.code ?? null, description: i.description ?? null })) });
 async function itensDoPedido(orderId?: string) {
-  if (!orderId) return { produto: '', itens: null };
+  if (!orderId) return { produto: '', itens: null, meta: null };
   try {
     const o = await pg(`/orders/${orderId}`);
     const itens = (o.items ?? []).filter((i: any) => i.description).map((i: any) => ({ d: nomeProduto(i.description), v: cent(Number(i.amount || 0) * Number(i.quantity || 1)) }));
-    return { produto: itens.map((i: any) => i.d).join(' + '), itens };
-  } catch { return { produto: '', itens: null }; }
+    return { produto: itens.map((i: any) => i.d).join(' + '), itens, meta: metaDoPedido(o) };
+  } catch { return { produto: '', itens: null, meta: null }; }
 }
 
 async function taxasDaCobranca(chargeId: string) {
@@ -118,7 +120,7 @@ Deno.serve(async (req) => {
     const sessenta = new Date(Date.now() - 60 * 86400000).toISOString();
     const desde = body.desde ?? (sessenta < INICIO_PADRAO ? INICIO_PADRAO : sessenta);
 
-    const { data: existentes } = await sb.from('vendas').select('charge_id,status,antecipacao_estimada,cliente_nome,codigo,itens,sincronizado_em,data_reembolso').eq('owner_id', owner);
+    const { data: existentes } = await sb.from('vendas').select('charge_id,status,antecipacao_estimada,cliente_nome,codigo,itens,sincronizado_em,data_reembolso,pedido_meta').eq('owner_id', owner);
     const mapa = new Map((existentes ?? []).map((v) => [v.charge_id, v]));
 
     const pagas = soEstornos ? [] : await listarCobrancas('paid', desde);
@@ -132,9 +134,9 @@ Deno.serve(async (req) => {
         await sb.from('vendas').update(extra).eq('owner_id', owner).eq('charge_id', c.id);
         complementos++;
       }
-      if (ja && !ja.itens && Date.now() - inicio < 90000) {
-        const { produto, itens } = await itensDoPedido(c.order?.id);
-        if (itens) { await sb.from('vendas').update({ itens, produto, categoria_id: categoriaPorProduto(produto, cats) ?? null }).eq('owner_id', owner).eq('charge_id', c.id); itensBaixados++; }
+      if (ja && (!ja.itens || !ja.pedido_meta) && Date.now() - inicio < 90000) {
+        const { produto, itens, meta } = await itensDoPedido(c.order?.id);
+        if (itens) { await sb.from('vendas').update({ itens, produto, pedido_meta: meta, categoria_id: categoriaPorProduto(produto, cats) ?? null }).eq('owner_id', owner).eq('charge_id', c.id); itensBaixados++; }
       }
       const precisaTaxas = !ja || ja.antecipacao_estimada || (new Date(ja.sincronizado_em).getTime() < umDia);
       if (!precisaTaxas) continue;
@@ -145,10 +147,10 @@ Deno.serve(async (req) => {
         atualizadas++;
         continue;
       }
-      const { produto, itens } = await itensDoPedido(c.order?.id);
+      const { produto, itens, meta } = await itensDoPedido(c.order?.id);
       const { error } = await sb.from('vendas').upsert({
         owner_id: owner, charge_id: c.id, order_id: c.order?.id ?? null,
-        data_venda: c.paid_at ?? c.created_at, produto: produto || null, itens,
+        data_venda: c.paid_at ?? c.created_at, produto: produto || null, itens, pedido_meta: meta,
         categoria_id: categoriaPorProduto(produto, cats) ?? null,
         meio: c.payment_method, status: 'paid', valor_bruto: cent(c.paid_amount ?? c.amount),
         ...taxas, ...extra,

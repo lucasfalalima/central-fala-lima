@@ -1013,7 +1013,7 @@ function periodoAnterior(per) {
   return { ini: somaDias(per.ini, -dias), fim: somaDias(per.ini, -1), rot: dias === 1 ? 'dia anterior' : `${dias} dias anteriores` };
 }
 function vendasReaisEntre(ini, fim) { return S.vendas.filter((v) => v.status === 'paid' && !ehBump(v) && diaLocal(v.data_venda) >= ini && diaLocal(v.data_venda) <= fim).length; }
-function funilVisual(t, vendas, tp, vendasAnt, rotAnt) {
+function funilVisual(t, vendas, tp, vendasAnt, rotAnt, fonteMeta = false) {
   const et = [
     { n: 'Impressões', v: t.impressoes, ant: tp.impressoes, custo: ['CPM', t.cpm] },
     { n: 'Assistiram 3s', v: t.v3, ant: tp.v3, taxa: ['Hook rate', 'do total de impressões', t.impressoes], custo: null },
@@ -1051,17 +1051,68 @@ function funilVisual(t, vendas, tp, vendasAnt, rotAnt) {
   }).join('');
   const convTotal = t.lpv ? vendas / t.lpv : NaN;
   return `<div class="funil-v">${linhas}</div>
-    <p class="nota">A largura de cada faixa usa escala logarítmica, senão as últimas etapas sumiriam. Conversão da página (visitas → vendas): <b>${pn(convTotal)}</b>. Vendas são as reais da Pagar.me (sem contar o bump sozinho); as outras etapas vêm do Meta.</p>`;
+    <p class="nota">A largura de cada faixa usa escala logarítmica, senão as últimas etapas sumiriam. Conversão da página (visitas → vendas): <b>${pn(convTotal)}</b>. ${fonteMeta ? 'Neste funil, as vendas são as que o Meta atribui (o Medo ainda não tem checkout próprio).' : 'Vendas são as reais da Pagar.me (sem contar o bump sozinho); as outras etapas vêm do Meta.'}</p>`;
+}
+
+/* Funis do TAE (mesmo produto, ângulos diferentes).
+   Anúncios: pelo nome da campanha ("MEDO" no nome = funil Medo; o resto é Clareza).
+   Vendas: pelo código da oferta no pedido, quando o Medo tiver checkout próprio na OnProfit
+   (preencher OFERTAS_MEDO com o código que aparecer). Sem isso, vale o que o Meta atribui. */
+const FUNIS = { clareza: { nome: 'Clareza', cor: '#2f7de1' }, medo: { nome: 'Medo', cor: '#e8590c' } };
+const OFERTAS_MEDO = [];
+const funilDaCampanha = (nome) => (/medo/i.test(nome || '') ? 'medo' : 'clareza');
+const funilDaVenda = (v) => {
+  if (!OFERTAS_MEDO.length) return null;
+  const cods = (v.pedido_meta?.items || []).map((i) => String(i.code));
+  return cods.some((c) => OFERTAS_MEDO.includes(c)) ? 'medo' : 'clareza';
+};
+const vendasSeparadas = () => OFERTAS_MEDO.length > 0;
+function cardFunis(rowsPer, vendasPer) {
+  const lin = Object.keys(FUNIS).map((k) => {
+    const t = somaAds(rowsPer.filter((r) => funilDaCampanha(r.campanha) === k));
+    const vs = vendasSeparadas() ? vendasPer.filter((v) => funilDaVenda(v) === k) : null;
+    const fat = vs ? vs.reduce((a, v) => a + Number(v.valor_bruto), 0) : t.valor;
+    const nV = vs ? vs.filter((v) => !ehBump(v)).length : t.compras;
+    return { k, t, fat, nV, hook: t.hook, roas: t.gasto ? fat / t.gasto : NaN, cpa: nV ? t.gasto / nV : NaN, pagCk: t.lpv ? t.checkouts / t.lpv : NaN, conv: t.lpv ? nV / t.lpv : NaN };
+  });
+  if (!lin.find((l) => l.k === 'medo').t.gasto) {
+    return `<div class="card mt"><div class="card-head"><div><h2>⚖️ Clareza × Medo</h2><p class="muted">Ainda sem campanhas do funil Medo neste período.</p></div></div>
+      <p class="nota">Para a Central separar os funis, coloque <b>MEDO</b> no nome das campanhas novas (ex.: <b>[TAE] MEDO TEST AD01 | 19/12</b>). Todas as outras contam como Clareza.</p></div>`;
+  }
+  const melhor = (campo, menor) => { const vs = lin.map((l) => l[campo]).filter(isFinite); if (vs.length < 2 || Math.min(...vs) === Math.max(...vs)) return null; return menor ? Math.min(...vs) : Math.max(...vs); };
+  const cel = (l, campo, txt, menor) => { const m = melhor(campo, menor); return `<td class="r${m !== null && l[campo] === m ? ' fn-melhor' : ''}">${txt}</td>`; };
+  const roasTxt = (v) => (isFinite(v) ? v.toFixed(2).replace('.', ',') : '—');
+  return `<div class="card mt"><div class="card-head"><div><h2>⚖️ Clareza × Medo</h2><p class="muted">Os dois funis do TAE lado a lado · em destaque, o melhor de cada linha</p></div></div>
+    <div class="tabela-wrap"><table class="num funis-tab"><thead><tr><th></th>${lin.map((l) => `<th class="r"><span class="bola" style="background:${FUNIS[l.k].cor}"></span>${FUNIS[l.k].nome}</th>`).join('')}</tr></thead><tbody>
+      <tr><td class="desc">Investimento</td>${lin.map((l) => `<td class="r">${R(l.t.gasto)}</td>`).join('')}</tr>
+      <tr><td class="desc">Faturamento${vendasSeparadas() ? '' : ' (Meta)'}</td>${lin.map((l) => `<td class="r">${R(l.fat)}</td>`).join('')}</tr>
+      <tr><td class="desc"><b>ROAS</b>${vendasSeparadas() ? ' real' : ' (Meta)'}</td>${lin.map((l) => cel(l, 'roas', `<b>${roasTxt(l.roas)}</b>`)).join('')}</tr>
+      <tr><td class="desc">Vendas</td>${lin.map((l) => `<td class="r">${l.nV}</td>`).join('')}</tr>
+      <tr><td class="desc">CPA</td>${lin.map((l) => cel(l, 'cpa', Rn(l.cpa), true)).join('')}</tr>
+      <tr><td class="desc">Hook rate</td>${lin.map((l) => cel(l, 'hook', pn(l.t.hook))).join('')}</tr>
+      <tr><td class="desc">CTR</td>${lin.map((l) => `<td class="r">${pn(l.t.ctr)}</td>`).join('')}</tr>
+      <tr><td class="desc">CPM</td>${lin.map((l) => `<td class="r">${Rn(l.t.cpm)}</td>`).join('')}</tr>
+      <tr><td class="desc">Página → checkout</td>${lin.map((l) => cel(l, 'pagCk', pn(l.pagCk))).join('')}</tr>
+      <tr><td class="desc">Conversão da página</td>${lin.map((l) => cel(l, 'conv', pn(l.conv))).join('')}</tr>
+    </tbody></table></div>
+    <p class="nota">${vendasSeparadas() ? 'Faturamento, vendas e ROAS vêm da Pagar.me, separados pelo checkout de cada funil.' : 'Enquanto o Medo não tiver um checkout próprio, faturamento, vendas e ROAS de cada funil são os que o Meta atribui (o ROAS real do topo continua somando os dois).'} Campanha com MEDO no nome = funil Medo.</p></div>`;
 }
 
 function viewAds(el) {
   const per = periodoAds();
-  const rows = S.ads.filter((r) => r.data >= per.ini && r.data <= per.fim);
+  S.funilAds ||= 'todos';
+  const rowsPer = S.ads.filter((r) => r.data >= per.ini && r.data <= per.fim);
+  const doFunil = (r) => S.funilAds === 'todos' || funilDaCampanha(r.campanha) === S.funilAds;
+  const rows = rowsPer.filter(doFunil);
   const tot = somaAds(rows);
-  const vendasPer = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= per.ini && diaLocal(v.data_venda) <= per.fim);
-  const brutoReal = vendasPer.reduce((t, v) => t + Number(v.valor_bruto), 0);
-  const vendasReais = vendasPer.filter((v) => !ehBump(v)).length;
+  const vendasPerTodas = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= per.ini && diaLocal(v.data_venda) <= per.fim);
+  // Com filtro de funil, as vendas reais só se separam quando há checkout próprio; senão valem as do Meta
+  const vendasReaisOk = S.funilAds === 'todos' || vendasSeparadas();
+  const vendasPer = S.funilAds === 'todos' ? vendasPerTodas : vendasPerTodas.filter((v) => funilDaVenda(v) === S.funilAds);
+  const brutoReal = vendasReaisOk ? vendasPer.reduce((t, v) => t + Number(v.valor_bruto), 0) : tot.valor;
+  const vendasReais = vendasReaisOk ? vendasPer.filter((v) => !ehBump(v)).length : tot.compras;
   const roasReal = tot.gasto ? brutoReal / tot.gasto : NaN;
+  const temMedo = S.ads.some((r) => funilDaCampanha(r.campanha) === 'medo');
   const agrupa = (chave) => {
     const g = {};
     for (const r of rows) { const k = r[chave] || '—'; (g[k] ||= { nome: k, campanha: r.campanha, conjunto: r.conjunto, linhas: [] }).linhas.push(r); }
@@ -1089,17 +1140,21 @@ function viewAds(el) {
       <td class="r">${chipRoas(a.t.roas)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${a.t.compras}</td><td class="r">${Rn(a.t.cpa)}</td>
       <td class="r esconde-mobile">${pn(a.t.hook)}</td><td class="r esconde-mobile">${pn(a.t.ret)}</td><td class="r esconde-mobile">${pn(a.t.ctr)}</td><td class="r esconde-mobile">${Rn(a.t.cpm)}</td></tr>`;
   const ant = periodoAnterior(per);
-  const totAnt = somaAds(S.ads.filter((r) => r.data >= ant.ini && r.data <= ant.fim));
+  const rowsAnt = S.ads.filter((r) => r.data >= ant.ini && r.data <= ant.fim && doFunil(r));
+  const totAnt = somaAds(rowsAnt);
+  const vendasAnt = vendasReaisOk && S.funilAds === 'todos' ? vendasReaisEntre(ant.ini, ant.fim) : totAnt.compras;
+  const chipsFunil = `<div class="chips-funil">${[['todos', 'Todos'], ['clareza', 'Clareza'], ['medo', 'Medo']].map(([k, n]) => `<button class="chip-funil${S.funilAds === k ? ' ativo' : ''}" data-funil="${k}">${k !== 'todos' ? `<span class="bola" style="background:${FUNIS[k].cor}"></span>` : ''}${n}</button>`).join('')}</div>`;
   const ultima = S.ads.map((r) => r.atualizado_em).sort().pop();
 
   el.innerHTML = `
     <div class="card-head" style="margin-bottom:12px">
+      ${chipsFunil}
       <span class="muted">${per.rot} · atualizado ${ultima ? new Date(ultima).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'} · coleta 2x por dia</span>
     </div>
     <div class="grid kpis">
       <div class="card kpi"><div class="rotulo">Investimento</div><div class="valor">${R(tot.gasto)}</div><div class="det">CPM ${Rn(tot.cpm)} · CPC ${Rn(tot.cpc)}</div></div>
-      <div class="card kpi"><div class="rotulo">ROAS real</div><div class="valor">${isFinite(roasReal) ? roasReal.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roasReal)} vendas da Pagar.me</div><div class="det">ROAS no Meta: ${isFinite(tot.roas) ? tot.roas.toFixed(2).replace('.', ',') : '—'}</div></div>
-      <div class="card kpi"><div class="rotulo">CPA real</div><div class="valor">${Rn(vendasReais ? tot.gasto / vendasReais : NaN)}</div><div class="det">${vendasReais} vendas · CPA no Meta ${Rn(tot.cpa)}</div></div>
+      <div class="card kpi"><div class="rotulo">ROAS ${vendasReaisOk ? 'real' : '(Meta)'}</div><div class="valor">${isFinite(roasReal) ? roasReal.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roasReal)} ${vendasReaisOk ? 'vendas da Pagar.me' : 'vendas atribuídas pelo Meta'}</div>${vendasReaisOk ? `<div class="det">ROAS no Meta: ${isFinite(tot.roas) ? tot.roas.toFixed(2).replace('.', ',') : '—'}</div>` : ''}</div>
+      <div class="card kpi"><div class="rotulo">CPA ${vendasReaisOk ? 'real' : '(Meta)'}</div><div class="valor">${Rn(vendasReais ? tot.gasto / vendasReais : NaN)}</div><div class="det">${vendasReais} vendas${vendasReaisOk ? ` · CPA no Meta ${Rn(tot.cpa)}` : ''}</div></div>
       <div class="card kpi"><div class="rotulo">Criativos</div><div class="valor">${pn(tot.hook)}</div><div class="det">hook rate (views 3s ÷ impressões)</div><div class="det">Retenção ${pn(tot.ret)} · CTR ${pn(tot.ctr)} · Connect ${pn(tot.connect)}</div></div>
     </div>
 
@@ -1115,8 +1170,9 @@ function viewAds(el) {
 
     <div class="card mt">
       <div class="card-head"><div><h2>🔻 Funil de vendas</h2><p class="muted">Do anúncio até a venda · ${per.rot}, comparado com ${esc(ant.rot)}</p></div></div>
-      ${tot.impressoes ? funilVisual(tot, vendasReais, totAnt, vendasReaisEntre(ant.ini, ant.fim), ant.rot) : '<div class="vazio">Sem dados de anúncios no período.</div>'}
+      ${tot.impressoes ? funilVisual(tot, vendasReais, totAnt, vendasAnt, ant.rot, !vendasReaisOk) : '<div class="vazio">Sem dados de anúncios no período.</div>'}
     </div>
+    ${S.funilAds === 'todos' && (temMedo || per.fim >= '2026-12-18') ? cardFunis(rowsPer, vendasPerTodas) : ''}
 
     <div class="grid cols-2 mt">
       <div class="card" style="grid-column:1/-1">
@@ -1125,6 +1181,7 @@ function viewAds(el) {
         <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
       </div>
     </div>`;
+  el.querySelectorAll('[data-funil]').forEach((b) => b.onclick = () => { S.funilAds = b.dataset.funil; render(); });
   el.querySelectorAll('[data-ord]').forEach((h) => h.onclick = () => {
     const [tab, k] = h.dataset.ord.split(':');
     const chave = tab === 'ads' ? 'ordemAds' : 'ordemCamp';

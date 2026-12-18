@@ -546,3 +546,12 @@ th.ordenavel.ativo .seta { opacity: 1; }
 .chart .ponto-acum { fill: var(--ink); stroke: var(--surface); stroke-width: 1.5; pointer-events: none; }
 .chart .ponto-acum.neg { fill: var(--bad); }
 .leg-linha { display: inline-block; width: 14px !important; height: 2px !important; background: var(--ink); border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+
+/* Funis Clareza × Medo */
+.chips-funil { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip-funil { border: 1px solid var(--borda, #dde3ec); background: transparent; border-radius: 999px; padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; color: inherit; display: inline-flex; align-items: center; gap: 6px; }
+.chip-funil.ativo { background: #1f2a3c; color: #fff; border-color: #1f2a3c; }
+.bola { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+.chip-funil .bola { margin-right: 0; }
+.funis-tab td.fn-melhor { background: rgba(31, 157, 85, .10); font-weight: 600; }
+.funis-tab th { white-space: nowrap; }
