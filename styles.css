@@ -555,3 +555,38 @@ th.ordenavel.ativo .seta { opacity: 1; }
 .chip-funil .bola { margin-right: 0; }
 .funis-tab td.fn-melhor { background: rgba(31, 157, 85, .10); font-weight: 600; }
 .funis-tab th { white-space: nowrap; }
+
+/* ---------- Experiência mobile ---------- */
+.ac-abrir { display: none; }
+@media (max-width: 760px) {
+  /* Textos longos em chips e avisos quebram linha em vez de vazar */
+  .chip { white-space: normal; line-height: 1.35; max-width: 100%; }
+  .main * { overflow-wrap: anywhere; }
+  .main table, .main th, .main td, .main .num, .main .chip, .main b, .main strong { overflow-wrap: normal; }
+  .main td.r, .main th.r { white-space: nowrap; }
+
+  /* Filtro de período: todas as opções visíveis, em grade */
+  .periodo { overflow-x: visible; display: flex; flex-wrap: wrap; gap: 4px; }
+  .periodo button { flex: 1 1 30%; padding: 7px 6px; font-size: 13px; }
+  .top-actions > * { max-width: 100%; }
+
+  /* Números grandes cabem no card */
+  .kpi .valor { font-size: clamp(17px, 5.4vw, 21px); overflow-wrap: normal; white-space: nowrap; }
+  .grid.kpis { gap: 10px; }
+  .card { padding: 14px; }
+  .card-head h2 { font-size: 16px; }
+
+  /* Tabelas mais compactas, com rolagem lateral quando precisar */
+  .main table th, .main table td { padding: 8px 6px; font-size: 12.5px; }
+  .tabela-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -4px; }
+
+  /* Barra de contas: resumo compacto, lista abre no toque */
+  .alerta-contas { padding: 10px 12px; }
+  .ac-tit { font-size: 13px; }
+  .ac-link { margin-left: 0; }
+  .ac-abrir { display: block; width: 100%; margin-top: 8px; border: 0; border-radius: 8px; background: rgba(255, 255, 255, .18); color: #fff; font: inherit; font-weight: 700; font-size: 13px; padding: 8px; cursor: pointer; }
+  .alerta-contas:not(.ac-aberto) .ac-itens { display: none; }
+  .ac-item { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; padding: 7px 6px 7px 10px; }
+  .ac-quando { grid-column: 1 / -1; font-size: 11px; opacity: .9; }
+  .ac-btn { grid-column: auto; padding: 6px 9px; }
+}

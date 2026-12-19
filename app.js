@@ -382,9 +382,10 @@ function renderAlerta() {
   };
   const total = itens.reduce((t, i) => t + i.valor, 0);
   const vencidas = itens.filter((i) => i.venc < hoje).length;
-  box.className = 'alerta-contas';
+  box.className = 'alerta-contas' + (S.alertaAberto ? ' ac-aberto' : '');
   box.innerHTML = `
-    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A pagar →</a></div>
+    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A pagar →</a>
+      <button type="button" class="ac-abrir">${S.alertaAberto ? 'Esconder contas ▴' : 'Ver contas e dar baixa ▾'}</button></div>
     <div class="ac-itens">${itens.map((i) => `
       <div class="ac-item${i.venc < hoje ? ' vencida' : ''}">
         <span class="ac-quando">${quando(i.venc)}</span>
@@ -392,6 +393,7 @@ function renderAlerta() {
         <b class="num">${R(i.valor)}</b>
         <button type="button" class="ac-btn" data-ac="${esc(i.chave)}">${i.virtual ? 'Lançar pagamento' : '✓ Paguei'}</button>
       </div>`).join('')}</div>`;
+  box.querySelector('.ac-abrir').onclick = () => { S.alertaAberto = !S.alertaAberto; renderAlerta(); };
   box.querySelectorAll('[data-ac]').forEach((b) => b.onclick = async () => {
     const it = itens.find((x) => x.chave === b.dataset.ac);
     if (!it) return;
@@ -579,9 +581,9 @@ function blocoRegimes(mes) {
     </div>
     ${motivos.length ? `<div class="regime-dif"><b>Por que os dois são diferentes</b><ul>${motivos.join('')}</ul></div>` : ''}
     ${anuais.length ? `<details class="regime-anuais"><summary>🗓️ Assinaturas anuais divididas neste mês · ${R(somaAnuais)}</summary>
-      <table class="num"><thead><tr><th>Assinatura</th><th class="r">Valor anual</th><th>Próxima cobrança</th><th class="r">Parte do mês</th></tr></thead><tbody>
+      <div class="tabela-wrap"><table class="num"><thead><tr><th>Assinatura</th><th class="r">Valor anual</th><th>Próxima cobrança</th><th class="r">Parte do mês</th></tr></thead><tbody>
       ${anuais.sort((a, b) => b.v - a.v).map((a) => `<tr data-lanc-anual="${a.l.id}"><td>${esc(a.l.descricao)}${a.est ? ' <span class="muted">· ciclo atual estimado</span>' : ''}</td><td class="r">${R(a.l.valor)}</td><td>${nomeMesC(mesDe(a.l.competencia))}</td><td class="r">${R(a.v)}</td></tr>`).join('')}
-      </tbody></table>
+      </tbody></table></div>
       <p class="nota">Até a próxima cobrança, o ciclo em curso (pago antes da Central existir) usa o mesmo valor como estimativa. Para marcar outra despesa como anual, abra o lançamento e marque "Despesa anual".</p></details>` : ''}
   </div>`;
 }
