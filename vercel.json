@@ -1,4 +1,6 @@
 {
+  "buildCommand": "mkdir -p dist && cp index.html styles.css config.js dist/ && cat $(ls src/app.*.js | sort -V) > dist/app.js",
+  "outputDirectory": "dist",
   "headers": [
     {
       "source": "/(.*)",
