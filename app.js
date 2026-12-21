@@ -93,7 +93,7 @@ const VIEWS = [
   { id: 'funil', nome: 'Funil', icon: 'funil' },
   { id: 'sim', nome: 'Simulador', icon: 'sim' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
-  { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
+  { id: 'pagar', nome: 'A Pagar/Receber', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
   { id: 'proj', nome: 'Projeção', icon: 'proj' },
   { id: 'cats', nome: 'Categorias', icon: 'cats' },
@@ -140,7 +140,7 @@ async function carregar() {
   try {
     await sb.rpc('semear_categorias');
     await sb.rpc('gerar_recorrencias');
-    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl] = await Promise.all([
+    const [cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl, ck] = await Promise.all([
       buscarTudo('categorias', 'ordem'),
       buscarTudo('lancamentos', 'vencimento'),
       buscarTudo('recorrencias', 'descricao'),
@@ -151,8 +151,9 @@ async function carregar() {
       buscarTudo('notas', 'emissao'),
       buscarTudo('ads_diario', 'data'),
       buscarTudo('vsl_diario', 'data', 'data,lead,views,plays,minuto1,engajamento,pitch,cliques,conversoes,receita,curva,atualizado_em,dur:raw->video_duration,pt:raw->pitch_time').catch((e) => { console.warn('vsl_diario', e); return []; }),
+      buscarTudo('checkout_eventos', 'data_evento', 'onprofit_id,data_evento,objeto,status,item_type,produto,produto_id,valor,metodo,motivo_recusa,cliente_email,utm_campaign,utm_medium,utm_content,funil,origem').catch((e) => { console.warn('checkout_eventos', e); return []; }),
     ]);
-    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl });
+    Object.assign(S, { cats, lanc, recs, contas, vendas, recebiveis, gastos, notas, ads, vsl, ck });
     render();
   } catch (e) {
     console.error(e);
@@ -384,7 +385,7 @@ function renderAlerta() {
   const vencidas = itens.filter((i) => i.venc < hoje).length;
   box.className = 'alerta-contas' + (S.alertaAberto ? ' ac-aberto' : '');
   box.innerHTML = `
-    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A pagar →</a>
+    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A Pagar/Receber →</a>
       <button type="button" class="ac-abrir">${S.alertaAberto ? 'Esconder contas ▴' : 'Ver contas e dar baixa ▾'}</button></div>
     <div class="ac-itens">${itens.map((i) => `
       <div class="ac-item${i.venc < hoje ? ' vencida' : ''}">
@@ -1014,6 +1015,29 @@ function periodoAnterior(per) {
   const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
   return { ini: somaDias(per.ini, -dias), fim: somaDias(per.ini, -1), rot: dias === 1 ? 'dia anterior' : `${dias} dias anteriores` };
 }
+/* ---------- Vendas reais por campanha e anúncio (eventos da OnProfit, valor com juros) ---------- */
+const ckDia = (e) => diaLocal(e.data_evento);
+const ckReembolsados = () => new Set((S.ck || []).filter((e) => e.status === 'REFUNDED').map((e) => e.onprofit_id));
+const ckPagos = (ini, fim) => { const rb = ckReembolsados(); return (S.ck || []).filter((e) => e.objeto === 'order' && e.status === 'PAID' && e.funil !== 'OUTRO' && !rb.has(e.onprofit_id) && ckDia(e) >= ini && ckDia(e) <= fim); };
+const ckEhVenda = (e) => e.item_type === 'product' && !/raio/i.test(e.produto || '') && e.produto_id !== '1558';
+const ckTemDados = () => (S.ck || []).some((e) => e.objeto === 'order' && e.status === 'PAID');
+const ckFunil = (e) => (e.funil === 'MEDO' ? 'medo' : e.funil === 'CLAREZA' ? 'clareza' : null);
+function ckSoma(lista) { let fat = 0, vendas = 0; for (const e of lista) { fat += Number(e.valor) || 0; if (ckEhVenda(e)) vendas++; } return { fat, vendas }; }
+function ckIndice(lista) {
+  const camp = {}, ad = {};
+  for (const e of lista) {
+    const c = (e.utm_campaign || '').trim(), a = (e.utm_content || '').trim();
+    (camp[c] ||= []).push(e); (ad[c + '|' + a] ||= []).push(e);
+  }
+  return { camp, ad };
+}
+// Troca ROAS, vendas e CPA do Meta pelos reais (guarda os do Meta em *Meta)
+function aplicaReal(t, eventos) {
+  const r = ckSoma(eventos || []);
+  t.roasMeta = t.roas; t.comprasMeta = t.compras; t.cpaMeta = t.cpa;
+  t.fatReal = r.fat; t.compras = r.vendas; t.roas = t.gasto ? r.fat / t.gasto : NaN; t.cpa = r.vendas ? t.gasto / r.vendas : NaN;
+  return t;
+}
 function vendasReaisEntre(ini, fim) { return S.vendas.filter((v) => v.status === 'paid' && !ehBump(v) && diaLocal(v.data_venda) >= ini && diaLocal(v.data_venda) <= fim).length; }
 function funilVisual(t, vendas, tp, vendasAnt, rotAnt, fonteMeta = false) {
   const et = [
@@ -1068,13 +1092,15 @@ const funilDaVenda = (v) => {
   const cods = (v.pedido_meta?.items || []).map((i) => String(i.code));
   return cods.some((c) => OFERTAS_MEDO.includes(c)) ? 'medo' : 'clareza';
 };
-const vendasSeparadas = () => OFERTAS_MEDO.length > 0;
-function cardFunis(rowsPer, vendasPer) {
+const vendasSeparadas = () => ckTemDados() || OFERTAS_MEDO.length > 0;
+function cardFunis(rowsPer, vendasPer, per) {
+  const ckPer = per && ckTemDados() ? ckPagos(per.ini, per.fim) : null;
   const lin = Object.keys(FUNIS).map((k) => {
     const t = somaAds(rowsPer.filter((r) => funilDaCampanha(r.campanha) === k));
-    const vs = vendasSeparadas() ? vendasPer.filter((v) => funilDaVenda(v) === k) : null;
-    const fat = vs ? vs.reduce((a, v) => a + Number(v.valor_bruto), 0) : t.valor;
-    const nV = vs ? vs.filter((v) => !ehBump(v)).length : t.compras;
+    const ckK = ckPer ? ckSoma(ckPer.filter((e) => ckFunil(e) === k)) : null;
+    const vs = !ckK && vendasSeparadas() ? vendasPer.filter((v) => funilDaVenda(v) === k) : null;
+    const fat = ckK ? ckK.fat : vs ? vs.reduce((a, v) => a + Number(v.valor_bruto), 0) : t.valor;
+    const nV = ckK ? ckK.vendas : vs ? vs.filter((v) => !ehBump(v)).length : t.compras;
     return { k, t, fat, nV, hook: t.hook, roas: t.gasto ? fat / t.gasto : NaN, cpa: nV ? t.gasto / nV : NaN, pagCk: t.lpv ? t.checkouts / t.lpv : NaN, conv: t.lpv ? nV / t.lpv : NaN };
   });
   if (!lin.find((l) => l.k === 'medo').t.gasto) {
@@ -1097,7 +1123,7 @@ function cardFunis(rowsPer, vendasPer) {
       <tr><td class="desc">Página → checkout</td>${lin.map((l) => cel(l, 'pagCk', pn(l.pagCk))).join('')}</tr>
       <tr><td class="desc">Conversão da página</td>${lin.map((l) => cel(l, 'conv', pn(l.conv))).join('')}</tr>
     </tbody></table></div>
-    <p class="nota">${vendasSeparadas() ? 'Faturamento, vendas e ROAS vêm da Pagar.me, separados pelo checkout de cada funil.' : 'Enquanto o Medo não tiver um checkout próprio, faturamento, vendas e ROAS de cada funil são os que o Meta atribui (o ROAS real do topo continua somando os dois).'} Campanha com MEDO no nome = funil Medo.</p></div>`;
+    <p class="nota">${vendasSeparadas() ? 'Faturamento, vendas e ROAS são os reais (valor que a OnProfit recebe, com juros), separados pela campanha de origem de cada venda.' : 'Enquanto o Medo não tiver um checkout próprio, faturamento, vendas e ROAS de cada funil são os que o Meta atribui (o ROAS real do topo continua somando os dois).'} Campanha com MEDO no nome = funil Medo.</p></div>`;
 }
 
 function viewAds(el) {
@@ -1110,9 +1136,13 @@ function viewAds(el) {
   const vendasPerTodas = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= per.ini && diaLocal(v.data_venda) <= per.fim);
   // Com filtro de funil, as vendas reais só se separam quando há checkout próprio; senão valem as do Meta
   const vendasReaisOk = S.funilAds === 'todos' || vendasSeparadas();
-  const vendasPer = S.funilAds === 'todos' ? vendasPerTodas : vendasPerTodas.filter((v) => funilDaVenda(v) === S.funilAds);
-  const brutoReal = vendasReaisOk ? vendasPer.reduce((t, v) => t + Number(v.valor_bruto), 0) : tot.valor;
-  const vendasReais = vendasReaisOk ? vendasPer.filter((v) => !ehBump(v)).length : tot.compras;
+  const usaCk = ckTemDados();
+  const ckPer = usaCk ? ckPagos(per.ini, per.fim) : [];
+  const ckFun = S.funilAds === 'todos' ? null : ckSoma(ckPer.filter((e) => ckFunil(e) === S.funilAds));
+  const vendasPer = S.funilAds === 'todos' || ckFun ? vendasPerTodas : vendasPerTodas.filter((v) => funilDaVenda(v) === S.funilAds);
+  const brutoReal = ckFun ? ckFun.fat : vendasReaisOk ? vendasPer.reduce((t, v) => t + Number(v.valor_bruto), 0) : tot.valor;
+  const vendasReais = ckFun ? ckFun.vendas : vendasReaisOk ? vendasPer.filter((v) => !ehBump(v)).length : tot.compras;
+  const idx = usaCk ? ckIndice(ckPer) : null;
   const roasReal = tot.gasto ? brutoReal / tot.gasto : NaN;
   const temMedo = S.ads.some((r) => funilDaCampanha(r.campanha) === 'medo');
   const agrupa = (chave) => {
@@ -1121,6 +1151,26 @@ function viewAds(el) {
     return Object.values(g).map((x) => ({ ...x, t: somaAds(x.linhas) }));
   };
   const ads = agrupa('ad_id').map((a) => ({ ...a, nome: a.linhas[0].ad_nome || a.nome }));
+  // Um anúncio pode ter vários ad_id com o mesmo nome na mesma campanha: divide as vendas pelo gasto
+  if (idx) {
+    const porChave = {};
+    for (const a of ads) (porChave[(a.campanha || '').trim() + '|' + (a.nome || '').trim()] ||= []).push(a);
+    for (const [k, lista] of Object.entries(porChave)) {
+      const ev = idx.ad[k] || [];
+      // vendas com utm_medium (= conjunto) vão direto para o conjunto certo; as sem, divididas pelo gasto
+      const conjs = new Set(lista.map((a) => (a.conjunto || '').trim()));
+      const direto = (a) => ev.filter((e) => lista.length > 1 && (e.utm_medium || '').trim() === (a.conjunto || '').trim());
+      const resto = ev.filter((e) => !(lista.length > 1 && conjs.has((e.utm_medium || '').trim())));
+      const gTot = lista.reduce((s, a) => s + a.t.gasto, 0);
+      for (const a of lista) {
+        const f = gTot ? a.t.gasto / gTot : 1 / lista.length;
+        const r = ckSoma(resto), d = ckSoma(direto(a));
+        a.t.roasMeta = a.t.roas; a.t.comprasMeta = a.t.compras; a.t.cpaMeta = a.t.cpa;
+        a.t.fatReal = r.fat * f + d.fat; a.t.compras = Math.round((r.vendas * f + d.vendas) * 10) / 10;
+        a.t.roas = a.t.gasto ? a.t.fatReal / a.t.gasto : NaN; a.t.cpa = a.t.compras ? a.t.gasto / a.t.compras : NaN;
+      }
+    }
+  }
   const minimo = 50;
   // Ordenação clicando no título da coluna (CPA e CPM: menor primeiro; o resto: maior primeiro)
   S.ordemAds ||= { k: 'roas', dir: -1 };
@@ -1133,13 +1183,15 @@ function viewAds(el) {
   });
   const ranqueados = ordenar(ads.filter((a) => a.t.gasto >= minimo), S.ordemAds);
   const poucos = ordenar(ads.filter((a) => a.t.gasto < minimo), S.ordemAds);
-  const camps = ordenar(agrupa('campanha'), S.ordemCamp);
+  const camps = ordenar(agrupa('campanha').map((c) => (idx ? { ...c, t: aplicaReal(c.t, idx.camp[(c.nome || '').trim()]) } : c)), S.ordemCamp);
+  const metaPeq = (t) => (idx && isFinite(t.roasMeta) ? `<small class="muted" style="display:block;font-size:11px" title="ROAS que o Meta atribui">Meta ${t.roasMeta.toFixed(2).replace('.', ',')}</small>` : '');
+  const fmtV = (n) => (Number.isInteger(n) ? n : String(n).replace('.', ','));
   const comMedalha = S.ordemAds.k === 'roas' && S.ordemAds.dir === -1;
   const medalha = (i) => (!comMedalha ? '' : i === 0 ? '🥇 ' : i === 1 ? '🥈 ' : i === 2 ? '🥉 ' : '');
   const th = (tab, k, rot, cls = 'r') => { const o = tab === 'ads' ? S.ordemAds : S.ordemCamp; const at = o.k === k; return `<th class="${cls} ordenavel${at ? ' ativo' : ''}" data-ord="${tab}:${k}" title="Clique para ordenar">${rot}<span class="seta">${at ? (o.dir === -1 ? '▼' : '▲') : '↕'}</span></th>`; };
   const linhaAd = (a, i) => `<tr style="cursor:default">
       <td class="desc ad-nome" title="${esc(a.nome)}">${medalha(i)}${esc(a.nome)}<small>${esc(a.campanha || '')}${a.conjunto ? ' · ' + esc(a.conjunto) : ''}</small></td>
-      <td class="r">${chipRoas(a.t.roas)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${a.t.compras}</td><td class="r">${Rn(a.t.cpa)}</td>
+      <td class="r">${chipRoas(a.t.roas)}${metaPeq(a.t)}</td><td class="r">${R(a.t.gasto)}</td><td class="r">${fmtV(a.t.compras)}</td><td class="r">${Rn(a.t.cpa)}</td>
       <td class="r esconde-mobile">${pn(a.t.hook)}</td><td class="r esconde-mobile">${pn(a.t.ret)}</td><td class="r esconde-mobile">${pn(a.t.ctr)}</td><td class="r esconde-mobile">${Rn(a.t.cpm)}</td></tr>`;
   const ant = periodoAnterior(per);
   const rowsAnt = S.ads.filter((r) => r.data >= ant.ini && r.data <= ant.fim && doFunil(r));
@@ -1155,7 +1207,7 @@ function viewAds(el) {
     </div>
     <div class="grid kpis">
       <div class="card kpi"><div class="rotulo">Investimento</div><div class="valor">${R(tot.gasto)}</div><div class="det">CPM ${Rn(tot.cpm)} · CPC ${Rn(tot.cpc)}</div></div>
-      <div class="card kpi"><div class="rotulo">ROAS ${vendasReaisOk ? 'real' : '(Meta)'}</div><div class="valor">${isFinite(roasReal) ? roasReal.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roasReal)} ${vendasReaisOk ? 'vendas da Pagar.me' : 'vendas atribuídas pelo Meta'}</div>${vendasReaisOk ? `<div class="det">ROAS no Meta: ${isFinite(tot.roas) ? tot.roas.toFixed(2).replace('.', ',') : '—'}</div>` : ''}</div>
+      <div class="card kpi"><div class="rotulo">ROAS ${vendasReaisOk ? 'real' : '(Meta)'}</div><div class="valor">${isFinite(roasReal) ? roasReal.toFixed(2).replace('.', ',') : '—'}</div><div class="det">${chipRoas(roasReal)} ${ckFun ? 'vendas reais do funil (OnProfit, com juros)' : vendasReaisOk ? 'vendas da Pagar.me' : 'vendas atribuídas pelo Meta'}</div>${vendasReaisOk ? `<div class="det">ROAS no Meta: ${isFinite(tot.roas) ? tot.roas.toFixed(2).replace('.', ',') : '—'}</div>` : ''}</div>
       <div class="card kpi"><div class="rotulo">CPA ${vendasReaisOk ? 'real' : '(Meta)'}</div><div class="valor">${Rn(vendasReais ? tot.gasto / vendasReais : NaN)}</div><div class="det">${vendasReais} vendas${vendasReaisOk ? ` · CPA no Meta ${Rn(tot.cpa)}` : ''}</div></div>
       <div class="card kpi"><div class="rotulo">Criativos</div><div class="valor">${pn(tot.hook)}</div><div class="det">hook rate (views 3s ÷ impressões)</div><div class="det">Retenção ${pn(tot.ret)} · CTR ${pn(tot.ctr)} · Connect ${pn(tot.connect)}</div></div>
     </div>
@@ -1167,22 +1219,24 @@ function viewAds(el) {
         <tbody>${ranqueados.map(linhaAd).join('') || '<tr><td colspan="9" class="vazio">Sem anúncios com gasto suficiente no período.</td></tr>'}
         ${poucos.length ? `<tr style="cursor:default"><td colspan="9" class="grupo-sub">Pouco gasto ainda (menos de ${R(minimo)})</td></tr>${poucos.map((a) => linhaAd(a, 99)).join('')}` : ''}</tbody>
       </table></div>
-      <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ROAS e vendas por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.</p>
+      <p class="nota">Hook = views de 3s ÷ impressões. Retenção = ThruPlays ÷ views de 3s. CTR = cliques no link ÷ impressões. ${idx ? 'ROAS, vendas e CPA por anúncio e campanha são os <b>reais</b>: vendas da OnProfit (com juros do parcelamento, bump e upsell), ligadas ao anúncio pelas UTMs. Embaixo, em cinza, o ROAS que o Meta mostra (conta tudo a R$ 297). Vendas sem UTM (orgânico, WhatsApp) não entram aqui.' : 'ROAS e vendas por anúncio são os que o Meta atribui; o ROAS real do topo usa as vendas da Pagar.me.'}</p>
     </div>
 
     <div class="card mt">
       <div class="card-head"><div><h2>🔻 Funil de vendas</h2><p class="muted">Do anúncio até a venda · ${per.rot}, comparado com ${esc(ant.rot)}</p></div></div>
       ${tot.impressoes ? funilVisual(tot, vendasReais, totAnt, vendasAnt, ant.rot, !vendasReaisOk) : '<div class="vazio">Sem dados de anúncios no período.</div>'}
     </div>
-    ${S.funilAds === 'todos' && (temMedo || per.fim >= '2026-12-18') ? cardFunis(rowsPer, vendasPerTodas) : ''}
+    ${S.funilAds === 'todos' && (temMedo || per.fim >= '2026-12-18') ? cardFunis(rowsPer, vendasPerTodas, per) : ''}
 
     <div class="grid cols-2 mt">
       <div class="card" style="grid-column:1/-1">
         <div class="card-head"><h2>Por campanha</h2></div>
         <div class="tabela-wrap"><table class="num"><thead><tr>${th('camp', 'nome', 'Campanha', '')}${th('camp', 'gasto', 'Gasto')}${th('camp', 'roas', 'ROAS')}${th('camp', 'compras', 'Vendas')}${th('camp', 'cpa', 'CPA')}${th('camp', 'ctr', 'CTR', 'r esconde-mobile')}</tr></thead>
-        <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
+        <tbody>${camps.map((c) => `<tr style="cursor:default"><td class="desc ad-nome" title="${esc(c.nome)}">${esc(c.nome)}</td><td class="r">${R(c.t.gasto)}</td><td class="r">${chipRoas(c.t.roas)}${metaPeq(c.t)}</td><td class="r">${c.t.compras}</td><td class="r">${Rn(c.t.cpa)}</td><td class="r esconde-mobile">${pn(c.t.ctr)}</td></tr>`).join('') || '<tr><td colspan="6" class="vazio">Sem dados.</td></tr>'}</tbody></table></div>
       </div>
-    </div>`;
+    </div>
+    ${cardCheckout(per, tot, vendasReais)}
+    ${S.funilAds === 'todos' ? cardRevisao() : ''}`;
   el.querySelectorAll('[data-funil]').forEach((b) => b.onclick = () => { S.funilAds = b.dataset.funil; render(); });
   el.querySelectorAll('[data-ord]').forEach((h) => h.onclick = () => {
     const [tab, k] = h.dataset.ord.split(':');
@@ -1192,6 +1246,88 @@ function viewAds(el) {
     render();
   });
 
+}
+
+/* ---------- Checkout: abandono, PIX, cartão recusado e recuperação ---------- */
+function cardCheckout(per, tot, vendasTopo) {
+  const todos = (S.ck || []).filter((e) => e.origem === 'webhook' && e.status !== 'TESTE' && e.funil !== 'OUTRO');
+  const inicio = todos.map(ckDia).sort()[0];
+  const titulo = `<div class="card-head"><div><h2>🛒 Checkout e recuperação</h2><p class="muted">Quem chegou no checkout e não comprou na hora · ${per.rot}</p></div></div>`;
+  if (!inicio) return `<div class="card mt">${titulo}<div class="vazio">Ainda sem eventos do checkout. Assim que a OnProfit começar a mandar os avisos (carrinho abandonado, PIX gerado, cartão recusado), os números aparecem aqui.</div></div>`;
+  const doFunil = (e) => S.funilAds === 'todos' || ckFunil(e) === S.funilAds;
+  const noPer = todos.filter((e) => ckDia(e) >= per.ini && ckDia(e) <= per.fim && doFunil(e) && e.item_type !== 'order_bump' && !/raio/i.test(e.produto || ''));
+  // primeira compra (do produto principal) de cada e-mail, em qualquer data
+  const pagouEm = {};
+  for (const e of S.ck || []) if (e.objeto === 'order' && e.status === 'PAID' && e.funil !== 'OUTRO' && ckEhVenda(e) && e.cliente_email) { const d = e.data_evento; if (!pagouEm[e.cliente_email] || d < pagouEm[e.cliente_email]) pagouEm[e.cliente_email] = d; }
+  const pagosId = new Set((S.ck || []).filter((e) => e.status === 'PAID').map((e) => e.onprofit_id));
+  const unicos = (lista) => { const m = {}; for (const e of lista) { const k = e.cliente_email || e.onprofit_id; if (!m[k] || e.data_evento < m[k].data_evento) m[k] = e; } return Object.values(m); };
+  const recuperou = (e) => (e.cliente_email && pagouEm[e.cliente_email] && pagouEm[e.cliente_email] >= e.data_evento) || (e.objeto === 'order' && pagosId.has(e.onprofit_id));
+  const grupo = (lista) => { const u = unicos(lista); const r = u.filter(recuperou).length; return { n: u.length, r, tx: u.length ? r / u.length : NaN }; };
+  const carr = grupo(noPer.filter((e) => e.objeto === 'cart'));
+  const pix = grupo(noPer.filter((e) => e.objeto === 'order' && /^WAITING/.test(e.status) && /pix/i.test(e.metodo || '')));
+  const rec = grupo(noPer.filter((e) => e.objeto === 'order' && (e.status === 'REFUSED' || (/^CANCEL/.test(e.status) && !/pix/i.test(e.metodo || '')))));
+  const reemb = unicos(noPer.filter((e) => e.status === 'REFUNDED')).length;
+  const motivos = {};
+  for (const e of noPer) if (e.status === 'REFUSED' && e.motivo_recusa) motivos[e.motivo_recusa] = (motivos[e.motivo_recusa] || 0) + 1;
+  const topMot = Object.entries(motivos).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  const vendasPer = isFinite(vendasTopo) ? vendasTopo : ckPagos(per.ini, per.fim).filter((e) => ckEhVenda(e) && doFunil(e)).length;
+  const ckIni = tot && tot.checkouts ? tot.checkouts : NaN;
+  const linha = (rot, g, dica) => `<tr style="cursor:default"><td class="desc">${rot}<small>${dica}</small></td><td class="r">${g.n}</td><td class="r">${g.r}</td><td class="r"><b>${pn(g.tx)}</b></td></tr>`;
+  return `<div class="card mt">${titulo}
+    <div class="tabela-wrap"><table class="num"><thead><tr><th></th><th class="r">Pessoas</th><th class="r">Compraram depois</th><th class="r">Recuperação</th></tr></thead><tbody>
+      ${linha('🛒 Carrinho abandonado', carr, 'preencheu o checkout e saiu sem gerar pagamento')}
+      ${linha('⏳ PIX gerado', pix, 'gerou o PIX; conta como recuperado quando pagou')}
+      ${linha('💳 Cartão recusado', rec, 'o cartão não passou')}
+    </tbody></table></div>
+    <div class="grid kpis mt">
+      <div class="card kpi"><div class="rotulo">Checkout → venda</div><div class="valor">${pn(isFinite(ckIni) && ckIni ? vendasPer / ckIni : NaN)}</div><div class="det">${vendasPer} vendas reais ÷ ${isFinite(ckIni) ? ckIni : '—'} checkouts iniciados (Meta)</div></div>
+      <div class="card kpi"><div class="rotulo">Reembolsos</div><div class="valor">${reemb}</div><div class="det">pedidos reembolsados no período</div></div>
+      <div class="card kpi"><div class="rotulo">Motivos de recusa</div><div class="det">${topMot.length ? topMot.map(([m, n]) => `${esc(m)}: <b>${n}</b>`).join('<br>') : 'nenhuma recusa no período'}</div></div>
+    </div>
+    <p class="nota">Conta cada pessoa uma vez (pelo e-mail), só o TAE (sem bump nem Raio-X). "Compraram depois" = pagou o TAE depois do evento, por qualquer caminho (recuperação do ManyChat, voltou sozinha etc.). Dados desde ${dataBR(inicio)}.</p></div>`;
+}
+
+/* ---------- Revisão semanal: últimos 7 dias fechados × 7 anteriores ---------- */
+function cardRevisao() {
+  if (!ckTemDados()) return '';
+  const fim = ontemStr(), ini = somaDias(fim, -6), fimA = somaDias(ini, -1), iniA = somaDias(fimA, -6);
+  const sem = (a, b) => {
+    const rows = S.ads.filter((r) => r.data >= a && r.data <= b);
+    const t = somaAds(rows); const pagos = ckPagos(a, b); const c = ckSoma(pagos);
+    // ROAS real total: todas as vendas pagas (com e sem UTM) da Pagar.me, igual ao topo
+    const vp = S.vendas.filter((v) => v.status === 'paid' && diaLocal(v.data_venda) >= a && diaLocal(v.data_venda) <= b);
+    const fat = vp.reduce((s, v) => s + Number(v.valor_bruto), 0); const nV = vp.filter((v) => !ehBump(v)).length;
+    return { rows, t, fat, nV, roas: t.gasto ? fat / t.gasto : NaN, cpa: nV ? t.gasto / nV : NaN, ckv: t.checkouts ? c.vendas / t.checkouts : NaN, idx: ckIndice(pagos) };
+  };
+  const A = sem(ini, fim), B = sem(iniA, fimA);
+  const varia = (x, y, menor) => { if (!isFinite(x) || !isFinite(y) || !y) return ''; const d = x / y - 1; const bom = menor ? d < 0 : d > 0; return `<small style="color:${Math.abs(d) < 0.03 ? '#868e96' : bom ? '#2b8a3e' : '#c92a2a'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d * 100).toFixed(0)}%</small>`; };
+  const L = (rot, x, y, fmt, menor) => `<tr style="cursor:default"><td class="desc">${rot}</td><td class="r">${fmt(y)}</td><td class="r"><b>${fmt(x)}</b> ${varia(x, y, menor)}</td></tr>`;
+  const fR = (v) => (isFinite(v) ? v.toFixed(2).replace('.', ',') : '—');
+  // anúncios da semana pelo ROAS real
+  const g = {};
+  for (const r of A.rows) { const k = (r.campanha || '').trim() + '|' + (r.ad_nome || '').trim(); (g[k] ||= { nome: r.ad_nome, campanha: r.campanha, linhas: [] }).linhas.push(r); }
+  const ads = Object.entries(g).map(([k, x]) => { const t = aplicaReal(somaAds(x.linhas), A.idx.ad[k]); return { ...x, t }; }).filter((x) => x.t.gasto >= 100);
+  ads.sort((a, b) => (isFinite(b.t.roas) ? b.t.roas : -1) - (isFinite(a.t.roas) ? a.t.roas : -1));
+  const escalar = ads.filter((a) => a.t.roas >= 1.3 && a.t.compras >= 2);
+  const pausar = ads.filter((a) => (a.t.roas < 1 || !isFinite(a.t.roas)) && a.t.gasto >= 300);
+  const li = (a) => `<li><b>${esc(a.nome)}</b> <small class="muted">${esc(a.campanha || '')}</small> — ROAS ${fR(a.t.roas)} · ${R(a.t.gasto)} · ${a.t.compras} vendas</li>`;
+  return `<div class="card mt"><div class="card-head"><div><h2>📅 Revisão semanal</h2><p class="muted">${dataBR(ini)} a ${dataBR(fim)} × semana anterior · ponto de equilíbrio: ROAS 1,3</p></div></div>
+    <div class="tabela-wrap"><table class="num"><thead><tr><th></th><th class="r">Semana anterior</th><th class="r">Última semana</th></tr></thead><tbody>
+      ${L('Investimento', A.t.gasto, B.t.gasto, R)}
+      ${L('Faturamento real', A.fat, B.fat, R)}
+      ${L('<b>ROAS real</b>', A.roas, B.roas, fR)}
+      ${L('Vendas', A.nV, B.nV, (v) => String(v))}
+      ${L('CPA real', A.cpa, B.cpa, Rn, true)}
+      ${L('CPM', A.t.cpm, B.t.cpm, Rn, true)}
+      ${L('CTR', A.t.ctr, B.t.ctr, pn)}
+      ${L('Hook rate', A.t.hook, B.t.hook, pn)}
+      ${L('Checkout → venda', A.ckv, B.ckv, pn)}
+    </tbody></table></div>
+    <div class="grid cols-2 mt">
+      <div><h3>🚀 Segurar / escalar <small class="muted">(ROAS real ≥ 1,3 e 2+ vendas)</small></h3>${escalar.length ? `<ul>${escalar.slice(0, 5).map(li).join('')}</ul>` : '<p class="muted">Nenhum anúncio nessa faixa.</p>'}</div>
+      <div><h3>✂️ Candidatos a pausar <small class="muted">(ROAS real &lt; 1 com R$ 300+ de gasto)</small></h3>${pausar.length ? `<ul>${pausar.slice(0, 5).map(li).join('')}</ul>` : '<p class="muted">Nenhum anúncio nessa faixa.</p>'}</div>
+    </div>
+    <p class="nota">Semana fechada até ontem. ROAS por anúncio = vendas reais da OnProfit (com juros) ligadas pelas UTMs. É uma lista para decidir, não uma ação automática.</p></div>`;
 }
 
 /* =========================================================

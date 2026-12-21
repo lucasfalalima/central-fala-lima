@@ -93,7 +93,7 @@ const VIEWS = [
   { id: 'funil', nome: 'Funil', icon: 'funil' },
   { id: 'sim', nome: 'Simulador', icon: 'sim' },
   { id: 'lanc', nome: 'Lançamentos', icon: 'lanc' },
-  { id: 'pagar', nome: 'A pagar', icon: 'pagar' },
+  { id: 'pagar', nome: 'A Pagar/Receber', icon: 'pagar' },
   { id: 'rec', nome: 'Recorrentes', icon: 'rec' },
   { id: 'proj', nome: 'Projeção', icon: 'proj' },
   { id: 'cats', nome: 'Categorias', icon: 'cats' },
@@ -385,7 +385,7 @@ function renderAlerta() {
   const vencidas = itens.filter((i) => i.venc < hoje).length;
   box.className = 'alerta-contas' + (S.alertaAberto ? ' ac-aberto' : '');
   box.innerHTML = `
-    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A pagar →</a>
+    <div class="ac-tit">🔴 <b>${itens.length === 1 ? '1 conta' : `${itens.length} contas`} para pagar</b>${vencidas ? ` · <b>${vencidas} vencida${vencidas > 1 ? 's' : ''}</b>` : ''} · total ${R(total)}<a href="#pagar" class="ac-link">ver A Pagar/Receber →</a>
       <button type="button" class="ac-abrir">${S.alertaAberto ? 'Esconder contas ▴' : 'Ver contas e dar baixa ▾'}</button></div>
     <div class="ac-itens">${itens.map((i) => `
       <div class="ac-item${i.venc < hoje ? ' vencida' : ''}">
