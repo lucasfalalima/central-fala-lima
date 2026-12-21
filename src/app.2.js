@@ -462,7 +462,7 @@ function cardRevisao() {
 /* =========================================================
    FUNIL: do anúncio à venda, passando pela VSL (VTurb)
    ========================================================= */
-const LEADS_VSL = { A: '#2f7de1', D: '#8b5cf6', B: '#f2b705' };
+const LEADS_VSL = { A: '#2f7de1', D: '#8b5cf6', B: '#f2b705', E: '#12b886', F: '#e64980', G: '#fd7e14', MEDO: '#e8590c' };
 function periodoFunil() { return periodoAtual(); }
 function anteriorFunil(per) {
   const dias = Math.round((new Date(per.fim) - new Date(per.ini)) / 864e5) + 1;
