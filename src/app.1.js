@@ -247,8 +247,11 @@ function previstos() {
   const out = [];
   const meses = [...new Set(S.vendas.filter((v) => v.status === 'paid').map(mesVenda))].sort();
   const cImp = catNome('Impostos');
-  for (const m of meses) {
-    const vs = vendasDoMes(m);
+  // Regime de caixa (definido pela Acountech): o imposto de um mês incide sobre o que entrou na conta nele.
+  // As vendas de um mês são repassadas pela Pagar.me no 1º dia útil do mês seguinte, então a apuração de M usa as vendas de M-1.
+  for (const mv of meses) {
+    const m = somaMes(mv, 1); // mês de apuração (caixa)
+    const vs = vendasDoMes(mv);
     const bruto = vs.reduce((t, v) => t + Number(v.valor_bruto), 0);
     const m1 = somaMes(m, 1);
     const add = (o) => { if (o.vencimento >= hoje && !temRef(o.ref_externa) && o.valor > 0) out.push({ ...o, id: `v:${o.ref_externa}`, virtual: true, pagamento: null }); };
@@ -264,7 +267,7 @@ function previstos() {
   }
   // IRPJ e CSLL por trimestre
   const tris = {};
-  for (const m of meses) { const [a, mm] = m.split('-').map(Number); const q = Math.ceil(mm / 3); (tris[`${a}-T${q}`] ||= { a, q, bruto: 0 }).bruto += vendasDoMes(m).reduce((t, v) => t + Number(v.valor_bruto), 0); }
+  for (const mv of meses) { const m = somaMes(mv, 1); const [a, mm] = m.split('-').map(Number); const q = Math.ceil(mm / 3); (tris[`${a}-T${q}`] ||= { a, q, bruto: 0 }).bruto += vendasDoMes(mv).reduce((t, v) => t + Number(v.valor_bruto), 0); }
   for (const [k, t] of Object.entries(tris)) {
     const fimTri = `${t.a}-${pad(t.q * 3)}`;
     const venc = ultimoDiaUtil(somaMes(fimTri, 1));
